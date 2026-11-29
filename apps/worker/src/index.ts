@@ -388,6 +388,20 @@ app.patch("/api/v1/admin/questions/:id/publish", adminAuth, async c => {
   const r = await fetch(`${c.env.SUPABASE_URL}/rest/v1/questions?id=eq.${encodeURIComponent(id)}`, { method: "PATCH", headers: { ...sbHeaders(c.env), Prefer: "return=representation" }, body: JSON.stringify({ status: "published", updated_at: new Date().toISOString() }) });
   const data = await r.json(); return c.json({ data }, r.status as any);
 });
+app.patch("/api/v1/admin/questions/:id", adminAuth, async c => {
+  bustPubCache();
+  const id = c.req.param("id");
+  const body: any = await c.req.json().catch(()=>null);
+  const patch: any = {};
+  if (typeof body?.tips === "string") patch.tips = body.tips.trim() || null;
+  if (typeof body?.explanation === "string") patch.explanation = body.explanation.trim() || null;
+  if (!Object.keys(patch).length) return c.json({ error: { message: "Tidak ada perubahan." } }, 400);
+  patch.updated_at = new Date().toISOString();
+  const r = await fetch(`${c.env.SUPABASE_URL}/rest/v1/questions?id=eq.${encodeURIComponent(id)}`, { method: "PATCH", headers: { ...sbHeaders(c.env), Prefer: "return=representation" }, body: JSON.stringify(patch) });
+  const data: any = await r.json();
+  if (!r.ok || !data.length) return c.json({ error: { message: "Soal tidak ditemukan." } }, 404);
+  return c.json({ data: data[0] });
+});
 app.post("/api/v1/admin/pdf", adminAuth, async c => {
   const form = await c.req.formData(); const file: any = form.get("file");
   if (!(file instanceof File) || file.type !== "application/pdf" || !file.size) return c.json({ error: { message: "Pilih file PDF yang valid." } }, 400);
