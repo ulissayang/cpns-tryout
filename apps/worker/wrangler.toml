@@ -5,7 +5,7 @@ compatibility_date = "2026-11-29"
 [vars]
 APP_ENV = "production"
 PDF_PROCESSOR_URL = "yxDZMvEkTJUtsw2q1CQdh473jBe5uazV6mIGF09KnlLcARgSoXiHfbWPrOpN8Y"
-SUPABASE_PUBLISHABLE_KEY = "https://iddgckdrqvmlktuamnlz.supabase.co"
+SUPABASE_PUBLISHABLE_KEY = "sb_publishable_Xbm5AIl86qTgqCQFQBd0Ow_TVKmfD0n"
 
 [[r2_buckets]]
 binding = "PDF_BUCKET"
