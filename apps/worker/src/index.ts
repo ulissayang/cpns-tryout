@@ -17,20 +17,123 @@ const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 const jsonHeaders = { "Content-Type": "application/json" };
 function secret(env: Bindings) { return env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || ""; }
 function sbHeaders(env: Bindings) { return { ...jsonHeaders, apikey: secret(env), Authorization: `Bearer ${secret(env)}` }; }
+
 async function adminAuth(c: any, next: any) {
   const auth = c.req.header("Authorization") || "";
-  const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-  if (!token) return c.json({ error: { code: "UNAUTHORIZED", message: "Silakan login sebagai admin." } }, 401);
-  const userRes = await fetch(`${c.env.SUPABASE_URL}/auth/v1/user`, { headers: { apikey: c.env.SUPABASE_PUBLISHABLE_KEY || secret(c.env), Authorization: `Bearer ${token}` } });
-  if (!userRes.ok) return c.json({ error: { code: "UNAUTHORIZED", message: "Sesi login tidak valid atau sudah berakhir." } }, 401);
+
+  if (!auth.startsWith("Bearer ")) {
+    return c.json({
+      error: {
+        code: "MISSING_BEARER_TOKEN",
+        message: "Header Authorization Bearer tidak ditemukan."
+      }
+    }, 401);
+  }
+
+  const token = auth.slice(7).trim();
+
+  if (!token) {
+    return c.json({
+      error: {
+        code: "EMPTY_TOKEN",
+        message: "Access token kosong."
+      }
+    }, 401);
+  }
+
+  const publishableKey =
+    c.env.SUPABASE_PUBLISHABLE_KEY || secret(c.env);
+
+  if (!publishableKey || !secret(c.env)) {
+    return c.json({
+      error: {
+        code: "SUPABASE_CONFIG_ERROR",
+        message: "Konfigurasi Supabase Worker belum lengkap."
+      }
+    }, 503);
+  }
+
+  let userRes: Response;
+
+  try {
+    userRes = await fetch(
+      `${c.env.SUPABASE_URL}/auth/v1/user`,
+      {
+        headers: {
+          apikey: publishableKey,
+          Authorization: `Bearer ${token}`
+        }
+      }
+    );
+  } catch {
+    return c.json({
+      error: {
+        code: "SUPABASE_CONNECTION_ERROR",
+        message: "Tidak dapat menghubungi Supabase Auth."
+      }
+    }, 503);
+  }
+
+  if (!userRes.ok) {
+    return c.json({
+      error: {
+        code: "INVALID_ACCESS_TOKEN",
+        message: "Token Supabase tidak valid atau kedaluwarsa."
+      }
+    }, 401);
+  }
+
   const user: any = await userRes.json();
-  const profileRes = await fetch(`${c.env.SUPABASE_URL}/rest/v1/admin_profiles?user_id=eq.${encodeURIComponent(user.id)}&select=user_id,role,display_name`, { headers: sbHeaders(c.env) });
-  if (!profileRes.ok) return c.json({ error: { code: "AUTH_CHECK_FAILED", message: "Tidak dapat memeriksa hak akses admin." } }, 503);
+
+  let profileRes: Response;
+
+  try {
+    profileRes = await fetch(
+      `${c.env.SUPABASE_URL}/rest/v1/admin_profiles?user_id=eq.${encodeURIComponent(user.id)}&select=user_id,role,display_name`,
+      {
+        headers: sbHeaders(c.env)
+      }
+    );
+  } catch {
+    return c.json({
+      error: {
+        code: "PROFILE_CONNECTION_ERROR",
+        message: "Gagal menghubungi tabel admin_profiles."
+      }
+    }, 503);
+  }
+
+  if (!profileRes.ok) {
+    console.error(
+      "admin_profile_query_failed",
+      profileRes.status
+    );
+
+    return c.json({
+      error: {
+        code: "PROFILE_QUERY_FAILED",
+        message: "Gagal membaca profil administrator."
+      }
+    }, 503);
+  }
+
   const profiles: any[] = await profileRes.json();
-  if (!profiles.length || profiles[0].role !== "admin") return c.json({ error: { code: "FORBIDDEN", message: "Akun ini tidak memiliki hak administrator." } }, 403);
-  c.set("adminId", user.id); c.set("adminEmail", user.email || "");
+
+  if (!profiles.length || profiles[0].role !== "admin") {
+    return c.json({
+      error: {
+        code: "ADMIN_PROFILE_NOT_FOUND",
+        message: "Akun belum terdaftar sebagai administrator."
+      }
+    }, 403);
+  }
+
+  c.set("adminId", user.id);
+  c.set("adminEmail", user.email || "");
+
   await next();
 }
+
 // CORS harus mengizinkan domain Pages yang benar-benar digunakan.
 // Jika origin tidak cocok, jangan mengirim Access-Control-Allow-Origin: null.
 const allowedOrigins = ["https://cpns-tryout.pages.dev", "http://localhost:5173"];

@@ -87,16 +87,93 @@ function Result() {
 
 function AdminLogin() {
   const [email,setEmail]=useState(""); const [password,setPassword]=useState(""); const [error,setError]=useState(""); const nav=useNavigate();
-  async function login(e:any){e.preventDefault();setError(""); if(!email||!password){setError("Masukkan email dan password.");return;}
-    const {supabase,isSupabaseConfigured}=await import("./lib/supabase");
-    if(!isSupabaseConfigured||!supabase){setError("Supabase belum dikonfigurasi. Isi VITE_SUPABASE_URL dan VITE_SUPABASE_PUBLISHABLE_KEY terlebih dahulu.");return;}
-    const {data,error}=await supabase.auth.signInWithPassword({email,password});
-    if(error){setError(error.message);return;}
-    const api = import.meta.env.VITE_API_URL || "http://localhost:8787";
-    const check = await fetch(`${api}/api/v1/admin/me`, {headers:{Authorization:`Bearer ${data.session.access_token}`}});
-    if(!check.ok){await supabase.auth.signOut();setError(check.status===403?"Akun ini belum terdaftar sebagai administrator.":"Tidak dapat memverifikasi hak akses admin. Periksa konfigurasi Worker.");return;}
-    nav("/admin/dashboard");
+
+async function login(e: any) {
+  e.preventDefault();
+  setError("");
+
+  if (!email || !password) {
+    setError("Masukkan email dan password.");
+    return;
   }
+
+  try {
+    const {
+      supabase,
+      isSupabaseConfigured
+    } = await import("./lib/supabase");
+
+    if (!isSupabaseConfigured || !supabase) {
+      throw new Error("Konfigurasi Supabase belum lengkap.");
+    }
+
+    const { data, error } =
+      await supabase.auth.signInWithPassword({
+        email: email.trim(),
+        password
+      });
+
+    if (error) {
+      throw new Error(error.message);
+    }
+
+    const accessToken = data.session?.access_token;
+
+    if (!accessToken) {
+      throw new Error(
+        "Login berhasil tetapi access token tidak ditemukan."
+      );
+    }
+
+    const api =
+      import.meta.env.VITE_API_URL ||
+      "http://localhost:8787";
+
+    console.info("Memeriksa akses administrator:", {
+      api,
+      hasAuthorization: Boolean(accessToken)
+    });
+
+    const check = await fetch(
+      `${api}/api/v1/admin/me`,
+      {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Accept: "application/json"
+        },
+        cache: "no-store"
+      }
+    );
+
+    const response = await check.json();
+
+    if (!check.ok) {
+      if (check.status === 403) {
+        throw new Error(
+          "Akun belum terdaftar sebagai administrator. Periksa admin_profiles."
+        );
+      }
+
+      if (check.status === 401) {
+        throw new Error(
+          "Worker tidak menerima atau tidak dapat memvalidasi token. HTTP 401."
+        );
+      }
+
+      throw new Error(
+        response.error?.message ||
+        `Pemeriksaan admin gagal: HTTP ${check.status}`
+      );
+    }
+
+    nav("/admin/dashboard", { replace: true });
+
+  } catch (err: any) {
+    setError(err.message || "Terjadi kesalahan saat login.");
+  }
+}
+
   return <div className="login-page"><div className="login-card"><Brand/><div className="eyebrow">AREA ADMINISTRATOR</div><h1>Masuk ke dashboard</h1><p>Gunakan akun admin utama yang sudah dibuat di Supabase Auth.</p><form onSubmit={login}><label>Email admin</label><input className="text-input" type="email" value={email} onChange={e=>setEmail(e.target.value)} placeholder="admin@email.com"/><label>Password</label><input className="text-input" type="password" value={password} onChange={e=>setPassword(e.target.value)} placeholder="Password"/>{error&&<div className="error-text">{error}</div>}<button className="btn btn-primary btn-wide">Masuk <ArrowRight size={16}/></button></form><Link to="/" className="back-link centered">Kembali ke website</Link></div></div>;
 }
 function AdminLayout({children}:any) {
