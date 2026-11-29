@@ -413,11 +413,11 @@ app.get("/api/v1/admin/stats", adminAuth, async c => {
   return c.json({ data: { questions, published, drafts, participants, sessions, submitted, pdf_sources: pdfSources, published_by_category: catCounts } });
 });
 app.get("/api/v1/admin/participants", adminAuth, async c => {
-  const r = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions?select=id,mode,status,started_at,submitted_at,participants(display_name),exam_results(total_score,correct_count,wrong_count,unanswered_count)&order=started_at.desc&limit=100`, { headers: sbHeaders(c.env) });
+  const r = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions?select=id,participant_id,mode,status,started_at,submitted_at,participants(display_name),exam_results(total_score,correct_count,wrong_count,unanswered_count)&order=started_at.desc&limit=100`, { headers: sbHeaders(c.env) });
   const rows: any = await r.json();
   if (!r.ok) return c.json({ error: { message: "Gagal memuat data peserta." } }, 500);
   const data = (rows as any[]).map(s => ({
-    id: s.id, name: s.participants?.display_name || "-", mode: s.mode, status: s.status,
+    id: s.id, participant_id: s.participant_id, name: s.participants?.display_name || "-", mode: s.mode, status: s.status,
     started_at: s.started_at, submitted_at: s.submitted_at,
     total_score: s.exam_results?.[0]?.total_score ?? s.exam_results?.total_score ?? null,
     correct_count: s.exam_results?.[0]?.correct_count ?? s.exam_results?.correct_count ?? null,
@@ -425,6 +425,21 @@ app.get("/api/v1/admin/participants", adminAuth, async c => {
     unanswered_count: s.exam_results?.[0]?.unanswered_count ?? s.exam_results?.unanswered_count ?? null
   }));
   return c.json({ data });
+});
+app.delete("/api/v1/admin/participants/:id", adminAuth, async c => {
+  const id = c.req.param("id");
+  if (!/^[0-9a-fA-F-]{36}$/.test(id)) return c.json({ error: { message: "Peserta tidak ditemukan." } }, 404);
+  const check = await fetch(`${c.env.SUPABASE_URL}/rest/v1/participants?id=eq.${encodeURIComponent(id)}&select=id,display_name`, { headers: sbHeaders(c.env) });
+  const rows: any[] = await check.json();
+  if (!check.ok || !rows.length) return c.json({ error: { message: "Peserta tidak ditemukan." } }, 404);
+  const sc = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions?participant_id=eq.${encodeURIComponent(id)}&select=id&limit=1000`, { headers: sbHeaders(c.env) });
+  const sRows: any[] = (await sc.json().catch(()=>[])) as any[];
+  // Hapus semua sesi dulu: exam_session_questions, exam_answers, exam_results ikut terhapus (cascade).
+  const ds = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions?participant_id=eq.${encodeURIComponent(id)}`, { method: "DELETE", headers: sbHeaders(c.env) });
+  if (!ds.ok) return c.json({ error: { message: "Gagal menghapus sesi peserta." } }, 500);
+  const dp = await fetch(`${c.env.SUPABASE_URL}/rest/v1/participants?id=eq.${encodeURIComponent(id)}`, { method: "DELETE", headers: sbHeaders(c.env) });
+  if (!dp.ok) return c.json({ error: { message: "Sesi terhapus, tetapi data peserta gagal dihapus." } }, 500);
+  return c.json({ data: { deleted: true, name: rows[0].display_name, sessions: Array.isArray(sRows) ? sRows.length : 0 } });
 });
 app.get("/api/v1/admin/pdf/jobs", adminAuth, async c => {
   const r = await fetch(`${c.env.SUPABASE_URL}/rest/v1/pdf_processing_jobs?select=*,pdf_sources(original_filename)&order=created_at.desc&limit=50`, { headers: sbHeaders(c.env) });
