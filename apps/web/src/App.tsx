@@ -51,37 +51,236 @@ function Start() {
 }
 
 function Exam() {
-  const {sessionId}=useParams(); const nav=useNavigate(); const [idx,setIdx]=useState(0); const [answers,setAnswers]=useState<Record<string,string>>({}); const [seconds,setSeconds]=useState(30*60); const [showSubmit,setShowSubmit]=useState(false);
-  const session=JSON.parse(localStorage.getItem("cpns_active_session")||"{}");
- const [qs, setQs] = useState(demoQuestions);
-useEffect(() => {
-  const apiUrl = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
-  if (!apiUrl) return;
-  const cat = session.category || "ALL";
-  const lim = session.count || "30";
-  fetch(`${apiUrl}/api/v1/questions?category=${cat}&limit=${lim}`)
-    .then((r) => r.json())
-    .then((j) => {
-      if (Array.isArray(j.data) && j.data.length > 0) {
-        setQs(j.data);
-        localStorage.setItem("cpns_active_questions", JSON.stringify(j.data));
-      }
-    })
-    .catch(() => {});
-}, [session.category, session.count]);
+  const { sessionId } = useParams();
+  const nav = useNavigate();
+  const [idx, setIdx] = useState(0);
+  const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [seconds, setSeconds] = useState(30 * 60);
+  const [showSubmit, setShowSubmit] = useState(false);
+  const [qs, setQs] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
 
-  const q=qs[idx%qs.length];
-  useEffect(()=>{ if(session.mode!=="simulation") return; const t=setInterval(()=>setSeconds(s=>Math.max(0,s-1)),1000); return ()=>clearInterval(t); },[session.mode]);
-  useEffect(()=>{ localStorage.setItem("cpns_answers_"+sessionId,JSON.stringify(answers)); },[answers,sessionId]);
-  const mm=String(Math.floor(seconds/60)).padStart(2,"0"), ss=String(seconds%60).padStart(2,"0");
-  function submit(){localStorage.setItem("cpns_last_result",JSON.stringify({answers,session,submittedAt:Date.now()}));nav(`/hasil/${sessionId}`);}
-  return <div className="exam-shell"><header className="exam-header"><Brand/><div className="exam-person"><span className="avatar">{(session.name||"P").slice(0,1).toUpperCase()}</span><span>{session.name||"Peserta"}</span></div></header><main className="exam-layout"><aside className="exam-side"><div className="exam-side-title">LEMBAR UJIAN</div><h3>{session.category==="ALL"?"Ujian Gabungan":session.category||"Try Out CPNS"}</h3><p>{session.mode==="simulation"?"Mode simulasi":"Mode latihan"}</p><div className="side-progress"><div><span>Terjawab</span><b>{Object.keys(answers).length}/{qs.length}</b></div><div className="progress"><i style={{width:`${Object.keys(answers).length/qs.length*100}%`}}/></div></div><div className="number-grid">{qs.map((item,i)=><button key={item.id} className={`${idx===i?"active":""} ${answers[item.id]?"answered":""}`} onClick={()=>setIdx(i)}>{i+1}</button>)}</div><div className="legend"><span><i className="legend-active"/> Aktif</span><span><i className="legend-done"/> Dijawab</span></div><button className="btn btn-outline btn-wide" onClick={()=>setShowSubmit(true)}>Selesaikan ujian</button></aside><section className="question-area"><div className="question-top"><span className="question-category">{q.category} <i/> {q.topic}</span>{session.mode==="simulation"?<span className="timer"><Clock3 size={16}/>{mm}:{ss}</span>:<span className="practice-pill"><BookOpen size={15}/> Mode latihan</span>}</div><div className="question-card"><div className="question-number">PERTANYAAN {idx+1} DARI {qs.length}</div><h2>{q.text}</h2>{q.image==="figural"&&<div className="figural-demo"><div className="shape-triangle"/><span>→</span><div className="shape-square"/><span>→</span><div className="shape-pentagon">⬟</div><span>→</span><div className="shape-question">?</div><small>Pola jumlah sisi bertambah satu</small></div>}<div className="answer-list">{q.options.map(o=><button key={o.label} onClick={()=>setAnswers(a=>({...a,[q.id]:o.label}))} className={`answer-option ${answers[q.id]===o.label?"chosen":""}`}><span>{o.label}</span><p>{o.text}</p>{answers[q.id]===o.label&&<CheckCircle2 size={18}/>}</button>)}</div></div><div className="question-footer"><button className="btn btn-light" disabled={idx===0} onClick={()=>setIdx(i=>i-1)}><ChevronLeft size={17}/> Sebelumnya</button><button className="btn btn-primary" onClick={()=>idx<qs.length-1?setIdx(i=>i+1):setShowSubmit(true)}>{idx===qs.length-1?"Periksa jawaban":"Soal berikutnya"} <ChevronRight size={17}/></button></div></section></main>
-    {showSubmit&&<div className="modal-backdrop"><div className="confirm-modal"><button className="modal-close" onClick={()=>setShowSubmit(false)}><X/></button><div className="modal-icon"><Flag/></div><h2>Selesaikan ujian?</h2><p>Jawaban yang sudah dipilih akan disimpan pada sesi demo ini.</p><div className="modal-actions"><button className="btn btn-light" onClick={()=>setShowSubmit(false)}>Kembali</button><button className="btn btn-primary" onClick={submit}>Ya, selesaikan</button></div></div></div>}
-  </div>;
+  const session = JSON.parse(localStorage.getItem("cpns_active_session") || "{}");
+  const requestedCount = Number(session.count || 30);
+
+  useEffect(() => {
+    const apiUrl = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
+    if (!apiUrl) {
+      setLoading(false);
+      return;
+    }
+    const cat = session.category || "ALL";
+    fetch(`${apiUrl}/api/v1/questions?category=${cat}&limit=${requestedCount}`)
+      .then((r) => r.json())
+      .then((j) => {
+        if (Array.isArray(j.data)) {
+          setQs(j.data);
+          localStorage.setItem("cpns_active_questions", JSON.stringify(j.data));
+        }
+      })
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  }, [session.category, requestedCount]);
+
+  useEffect(() => {
+    if (session.mode !== "simulation") return;
+    const t = setInterval(() => setSeconds((s) => Math.max(0, s - 1)), 1000);
+    return () => clearInterval(t);
+  }, [session.mode]);
+
+  useEffect(() => {
+    localStorage.setItem("cpns_answers_" + sessionId, JSON.stringify(answers));
+  }, [answers, sessionId]);
+
+  if (loading) {
+    return (
+      <div className="app-shell">
+        <header className="simple-header"><Brand /></header>
+        <main className="result-wrap"><p>Memuat soal ujian dari server...</p></main>
+      </div>
+    );
+  }
+
+  if (qs.length === 0) {
+    return (
+      <div className="app-shell">
+        <header className="simple-header"><Brand /><Link to="/mulai" className="back-link">Kembali</Link></header>
+        <main className="result-wrap">
+          <div className="eyebrow">BANK SOAL KOSONG</div>
+          <h1>Belum ada soal untuk kategori ini.</h1>
+          <p className="result-lead">Admin belum memublikasikan soal untuk kategori <b>{session.category || "yang dipilih"}</b>. Silakan pilih kategori lain atau hubungi administrator.</p>
+          <Link className="btn btn-primary" to="/mulai">Pilih Kategori Lain <ArrowRight size={16} /></Link>
+        </main>
+      </div>
+    );
+  }
+
+  const q = qs[idx % qs.length];
+  const mm = String(Math.floor(seconds / 60)).padStart(2, "0");
+  const ss = String(seconds % 60).padStart(2, "0");
+
+  function submit() {
+    localStorage.setItem(
+      "cpns_last_result",
+      JSON.stringify({ answers, session, questions: qs, submittedAt: Date.now() })
+    );
+    nav(`/hasil/${sessionId}`);
+  }
+
+  return (
+    <div className="exam-shell">
+      <header className="exam-header">
+        <Brand />
+        <div className="exam-person">
+          <span className="avatar">{(session.name || "P").slice(0, 1).toUpperCase()}</span>
+          <span>{session.name || "Peserta"}</span>
+        </div>
+      </header>
+
+      {qs.length < requestedCount && (
+        <div style={{ background: "#fef3c7", color: "#92400e", padding: "10px 16px", textAlign: "center", fontSize: "14px", borderBottom: "1px solid #fde68a" }}>
+          Catatan: Bank soal untuk kategori ini saat ini baru tersedia <b>{qs.length} soal</b> (dari target {requestedCount} soal yang dipilih).
+        </div>
+      )}
+
+      <main className="exam-layout">
+        <aside className="exam-side">
+          <div className="exam-side-title">LEMBAR UJIAN</div>
+          <h3>{session.category === "ALL" ? "Ujian Gabungan" : session.category || "Try Out CPNS"}</h3>
+          <p>{session.mode === "simulation" ? "Mode simulasi" : "Mode latihan"}</p>
+          <div className="side-progress">
+            <div><span>Terjawab</span><b>{Object.keys(answers).length}/{qs.length}</b></div>
+            <div className="progress"><i style={{ width: `${(Object.keys(answers).length / qs.length) * 100}%` }} /></div>
+          </div>
+          <div className="number-grid">
+            {qs.map((item, i) => (
+              <button
+                key={item.id}
+                className={`${idx === i ? "active" : ""} ${answers[item.id] ? "answered" : ""}`}
+                onClick={() => setIdx(i)}
+              >
+                {i + 1}
+              </button>
+            ))}
+          </div>
+          <div className="legend"><span><i className="legend-active" /> Aktif</span><span><i className="legend-done" /> Dijawab</span></div>
+          <button className="btn btn-outline btn-wide" onClick={() => setShowSubmit(true)}>Selesaikan ujian</button>
+        </aside>
+
+        <section className="question-area">
+          <div className="question-top">
+            <span className="question-category">{q.category} <i /> {q.topic}</span>
+            {session.mode === "simulation" ? (
+              <span className="timer"><Clock3 size={16} />{mm}:{ss}</span>
+            ) : (
+              <span className="practice-pill"><BookOpen size={15} /> Mode latihan</span>
+            )}
+          </div>
+          <div className="question-card">
+            <div className="question-number">PERTANYAAN {idx + 1} DARI {qs.length}</div>
+            <h2>{q.text}</h2>
+            <div className="answer-list">
+              {q.options.map((o: any) => (
+                <button
+                  key={o.label}
+                  onClick={() => setAnswers((a) => ({ ...a, [q.id]: o.label }))}
+                  className={`answer-option ${answers[q.id] === o.label ? "chosen" : ""}`}
+                >
+                  <span>{o.label}</span>
+                  <p>{o.text}</p>
+                  {answers[q.id] === o.label && <CheckCircle2 size={18} />}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="question-footer">
+            <button className="btn btn-light" disabled={idx === 0} onClick={() => setIdx((i) => i - 1)}>
+              <ChevronLeft size={17} /> Sebelumnya
+            </button>
+            <button className="btn btn-primary" onClick={() => (idx < qs.length - 1 ? setIdx((i) => i + 1) : setShowSubmit(true))}>
+              {idx === qs.length - 1 ? "Periksa jawaban" : "Soal berikutnya"} <ChevronRight size={17} />
+            </button>
+          </div>
+        </section>
+      </main>
+
+      {showSubmit && (
+        <div className="modal-backdrop">
+          <div className="confirm-modal">
+            <button className="modal-close" onClick={() => setShowSubmit(false)}><X /></button>
+            <div className="modal-icon"><Flag /></div>
+            <h2>Selesaikan ujian?</h2>
+            <p>Jawaban Anda akan dikoreksi dan menampilkan pembahasan resmi dari bank soal.</p>
+            <div className="modal-actions">
+              <button className="btn btn-light" onClick={() => setShowSubmit(false)}>Kembali</button>
+              <button className="btn btn-primary" onClick={submit}>Ya, selesaikan</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
 }
+
 function Result() {
-  const {sessionId}=useParams(); const result=JSON.parse(localStorage.getItem("cpns_last_result")||"{}"); const session=result.session||{}; const answers=result.answers||{};
-  return <div className="app-shell"><header className="simple-header"><Brand/><Link to="/" className="back-link">Beranda</Link></header><main className="result-wrap"><div className="result-icon"><CheckCircle2 size={34}/></div><div className="eyebrow">SESI SELESAI</div><h1>Terima kasih telah<br/><span>menyelesaikan latihan.</span></h1><p className="result-lead">Ringkasan ini adalah hasil sesi demo lokal.</p><div className="result-card"><div><span>Nama peserta</span><b>{session.name||"Peserta"}</b></div><div><span>Soal terjawab</span><b>{Object.keys(answers).length}</b></div><div><span>Mode</span><b>{session.mode==="simulation"?"Simulasi":"Latihan"}</b></div></div><h2>Pembahasan contoh</h2>{demoQuestions.map((q,i)=><div className="review-card" key={q.id}><span className="question-category">{q.category} · {q.topic}</span><h3>{q.text}</h3>{q.answer&&<p><b>Kunci contoh: {q.answer}</b></p>}<p>{q.explanation}</p><div className="tip-box"><Sparkles size={16}/><span><b>Trik:</b> {q.trick}</span></div></div>)}<Link className="btn btn-primary" to="/mulai">Coba sesi baru <ArrowRight size={16}/></Link></main></div>;
+  const result = JSON.parse(localStorage.getItem("cpns_last_result") || "{}");
+  const session = result.session || {};
+  const answers: Record<string, string> = result.answers || {};
+  const qs: any[] = result.questions || [];
+
+  const correctCount = qs.filter((q) => q.answer && answers[q.id] === q.answer).length;
+
+  return (
+    <div className="app-shell">
+      <header className="simple-header"><Brand /><Link to="/" className="back-link">Beranda</Link></header>
+      <main className="result-wrap">
+        <div className="result-icon"><CheckCircle2 size={34} /></div>
+        <div className="eyebrow">SESI SELESAI</div>
+        <h1>Terima kasih telah<br /><span>menyelesaikan latihan.</span></h1>
+        <p className="result-lead">Berikut ringkasan skor dan pembahasan soal yang telah Anda kerjakan.</p>
+
+        <div className="result-card">
+          <div><span>Nama peserta</span><b>{session.name || "Peserta"}</b></div>
+          <div><span>Soal terjawab</span><b>{Object.keys(answers).length} / {qs.length}</b></div>
+          <div><span>Jawaban benar</span><b>{correctCount} soal</b></div>
+          <div><span>Mode</span><b>{session.mode === "simulation" ? "Simulasi" : "Latihan"}</b></div>
+        </div>
+
+        <h2>Pembahasan Soal</h2>
+        {qs.length === 0 ? (
+          <p>Data soal tidak ditemukan pada sesi ini.</p>
+        ) : (
+          qs.map((q, i) => {
+            const userAns = answers[q.id];
+            const isCorrect = q.answer && userAns === q.answer;
+            return (
+              <div className="review-card" key={q.id}>
+                <span className="question-category">Soal #{i + 1} · {q.category} · {q.topic}</span>
+                <h3>{q.text}</h3>
+                <p>
+                  Jawaban Anda: <b>{userAns || "Tidak dijawab"}</b>{" "}
+                  {q.answer && (
+                    <span style={{ color: isCorrect ? "#15803d" : "#dc2626", fontWeight: 600 }}>
+                      ({isCorrect ? "Benar" : `Salah · Kunci: ${q.answer}`})
+                    </span>
+                  )}
+                </p>
+                <p style={{ marginTop: "8px", whiteSpace: "pre-line" }}>{q.explanation}</p>
+                {q.trick && (
+                  <div className="tip-box">
+                    <Sparkles size={16} />
+                    <span><b>Catatan:</b> {q.trick}</span>
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
+
+        <Link className="btn btn-primary" to="/mulai">Coba sesi baru <ArrowRight size={16} /></Link>
+      </main>
+    </div>
+  );
 }
 
 function AdminLogin() {

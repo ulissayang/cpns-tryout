@@ -16,7 +16,7 @@ from supabase import Client, create_client
 
 load_dotenv()
 
-app = FastAPI(title="CPNS PDF Processor", version="1.0.1")
+app = FastAPI(title="CPNS PDF Processor", version="1.0.2")
 
 PROCESSOR_SECRET = os.getenv("PDF_PROCESSOR_SECRET", "")
 SUPABASE_URL = os.getenv("SUPABASE_URL", "")
@@ -76,6 +76,8 @@ def detect_category(r2_key: str, text_block: str, question_number: int = 0) -> s
 
 def parse_questions_from_text(full_text: str, default_category: str) -> list[dict[str, Any]]:
     cleaned = re.sub(r"\r\n?", "\n", full_text)
+    # Hapus penanda halaman internal agar tidak ikut masuk ke teks pembahasan soal terakhir di halaman tersebut
+    cleaned = re.sub(r"\n?--- PAGE \d+ ---\n?", "\n", cleaned)
     blocks = re.split(r"\n(?=\s*\d{1,3}[\.\)]\s+)", cleaned)
 
     parsed: list[dict[str, Any]] = []
@@ -91,19 +93,26 @@ def parse_questions_from_text(full_text: str, default_category: str) -> list[dic
         explanation = None
         correct_label = None
 
-        exp_split = re.split(r"\n\s*(?:Pembahasan|PEMBAHASAN)\s*[:\-]?\s*", body, maxsplit=1)
+        # 1. Pisahkan Pembahasan terlebih dahulu (mendukung awal baris maupun inline setelah kunci jawaban)
+        exp_split = re.split(r"(?:\n\s*|\s+)(?:Pembahasan|PEMBAHASAN)\s*[:\-]\s*", body, maxsplit=1)
         if len(exp_split) == 2:
             body = exp_split[0].strip()
             explanation = exp_split[1].strip()
 
-        ans_match = re.search(
-            r"(?:Jawaban|Kunci(?:\s+Jawaban)?|JAWABAN)\s*[:\-]?\s*\(?([A-Ea-e])\)?",
-            body,
-        )
+        # 2. Ekstrak kunci jawaban (mendukung pola 'Jawaban: A', 'Kunci Jawaban: B', dll.)
+        ans_pattern = r"(?:Jawaban|Kunci(?:\s+Jawaban)?|JAWABAN)\s*[:\-]?\s*\(?([A-Ea-e])\)?"
+        ans_match = re.search(ans_pattern, body)
         if ans_match:
             correct_label = ans_match.group(1).upper()
             body = body[: ans_match.start()].strip()
+        elif explanation:
+            ans_in_exp = re.search(ans_pattern, explanation)
+            if ans_in_exp:
+                correct_label = ans_in_exp.group(1).upper()
+                # Bersihkan label 'Jawaban: X' jika berada tepat di baris pertama pembahasan
+                explanation = re.sub(r"^" + ans_pattern + r"\s*[\.\-]?\s*", "", explanation).strip()
 
+        # 3. Pisahkan teks pertanyaan dengan opsi A - E
         option_splits = re.split(r"\n\s*([A-Ea-e])[\.\)]\s+", body)
         if len(option_splits) < 5:
             continue
@@ -263,36 +272,31 @@ def run_pdf_pipeline(payload: ProcessJob):
             payload.job_id,
             status="review",
             progress=100,
-            finished_at=datetime.now(timezone.utc).isoformat(),
-        )
-    except Exception as exc:
-        print("PDF PIPELINE ERROR:", exc)
-        update_job(
-            sb,
-            payload.job_id,
-            status="failed",
-            error_message=str(exc)[:1000],
-            finished_at=datetime.now(timezone.utc).isoformat(),
-        )
-
-
+finished_at=datetime.now(timezone.utc).isoformat(),
+)
+except Exception as exc:
+print("PDF PIPELINE ERROR:", exc)
+update_job(
+sb,
+payload.job_id,
+status="failed",
+error_message=str(exc)[:1000],
+finished_at=datetime.now(timezone.utc).isoformat(),
+)
 @app.get("/health")
 def health():
-    return {"ok": True, "service": "cpns-pdf-processor"}
-
-
+return {"ok": True, "service": "cpns-pdf-processor"}
 @app.post("/jobs/process")
 def process_job(
-    payload: ProcessJob,
-    background_tasks: BackgroundTasks,
-    x_processor_secret: str | None = Header(default=None),
+payload: ProcessJob,
+background_tasks: BackgroundTasks,
+x_processor_secret: str | None = Header(default=None),
 ):
-    if not PROCESSOR_SECRET or x_processor_secret != PROCESSOR_SECRET:
-        raise HTTPException(status_code=401, detail="Unauthorized")
-
-    background_tasks.add_task(run_pdf_pipeline, payload)
-    return {
-        "ok": True,
-        "message": "Processing job started in background",
-        "job_id": payload.job_id,
-    }
+if not PROCESSOR_SECRET or x_processor_secret != PROCESSOR_SECRET:
+raise HTTPException(status_code=401, detail="Unauthorized")
+background_tasks.add_task(run_pdf_pipeline, payload)
+return {
+"ok": True,
+"message": "Processing job started in background",
+"job_id": payload.job_id,
+}
