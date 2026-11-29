@@ -11,7 +11,7 @@ function Brand() {
   return <Link to="/" className="brand"><span className="brand-mark"><GraduationCap size={22}/></span><span>ruang<span className="brand-accent">CPNS</span></span></Link>;
 }
 function PublicHeader() {
-  return <header className="topbar"><Brand/><nav><a href="#fitur">Fitur</a><a href="#kategori">Kategori</a><Link className="nav-cta" to="/mulai">Mulai Try Out <ArrowRight size={15}/></Link></nav></header>;
+  return <header className="topbar"><Brand/><nav><a href="#fitur">Fitur</a><a href="#kategori">Kategori</a><Link to="/pulihkan-sesi">Pulihkan sesi</Link><Link className="nav-cta" to="/mulai">Mulai Try Out <ArrowRight size={15}/></Link></nav></header>;
 }
 function Home() {
   return <div className="public-shell"><PublicHeader/><main>
@@ -19,7 +19,7 @@ function Home() {
       <div className="hero-copy"><div className="eyebrow"><span className="pulse"/> PLATFORM LATIHAN CPNS by Ulax 😉</div>
         <h1>Persiapkan diri.<br/><span>Raih hasil terbaik.</span></h1>
         <p>Latihan soal TWK, TIU, dan TKP dengan pengalaman try out yang terstruktur. Belajar dari pembahasan, ukur kemampuan, dan tingkatkan kesiapanmu.</p>
-        <div className="hero-actions"><Link className="btn btn-primary" to="/mulai">Mulai Try Out <ArrowRight size={17}/></Link><a className="btn btn-light" href="#kategori">Lihat kategori</a></div>
+        <div className="hero-actions"><Link className="btn btn-primary" to="/mulai">Mulai Try Out <ArrowRight size={17}/></Link><Link className="btn btn-light" to="/pulihkan-sesi">Cek progres / Pulihkan sesi</Link><a className="btn btn-light" href="#kategori">Lihat kategori</a></div>
         <div className="hero-proof"><span><CheckCircle2 size={16}/> Latihan fleksibel</span><span><CheckCircle2 size={16}/> Pembahasan soal</span><span><CheckCircle2 size={16}/> Simulasi waktu</span></div>
       </div>
       <div className="hero-art"><div className="art-orbit orbit-one"/><div className="art-orbit orbit-two"/><div className="mock-card main-mock"><div className="mock-top"><span className="mock-dot"/><span className="mock-dot"/><span className="mock-dot"/></div><div className="mock-label">PROGRES BELAJAR</div><div className="mock-score">78<span>%</span></div><div className="progress"><i style={{width:"78%"}}/></div><div className="mock-stats"><div><b>24</b><small>Benar</small></div><div><b>6</b><small>Salah</small></div><div><b>30</b><small>Total</small></div></div></div><div className="floating-card"><span className="float-icon"><Target size={18}/></span><div><b>Terus berkembang</b><small>Belajar satu soal setiap saat</small></div></div><div className="hero-symbol">✦</div></div>
@@ -58,7 +58,7 @@ function Start() {
 function RecoverSession(){
  const [name,setName]=useState("");const [token,setToken]=useState("");const [error,setError]=useState("");const [busy,setBusy]=useState(false);const nav=useNavigate();
  async function recover(e:any){e.preventDefault();setBusy(true);setError("");try{const api=import.meta.env.VITE_API_URL||"http://localhost:8787";const r=await fetch(`${api}/api/v1/sessions/recover`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({participant_name:name,recovery_token:token})});const d=await r.json();if(!r.ok)throw new Error(d.error?.message||"Sesi tidak ditemukan");const s=d.data;localStorage.setItem("cpns_active_session",JSON.stringify({id:s.id,name:s.name,mode:s.mode,token:s.recovery_token,expiresAt:s.expires_at,durationSeconds:s.duration_seconds}));if(s.status==="submitted")nav(`/hasil/${s.id}`);else nav(`/ujian/${s.id}`);}catch(e:any){setError(e.message);}finally{setBusy(false);}}
- return <div className="login-page"><div className="login-card"><Brand/><div className="eyebrow">PEMULIHAN SESI</div><h1>Pulihkan ujian</h1><p>Masukkan nama peserta dan kode pemulihan pendek yang diberikan saat sesi dibuat.</p><form onSubmit={recover}><label>Nama peserta</label><input className="text-input" value={name} onChange={e=>setName(e.target.value)} required/><label>Kode pemulihan</label><input className="text-input" placeholder="XXXX-XXXX" value={token} onChange={e=>setToken(e.target.value)} required/>{error&&<div className="error-text">{error}</div>}<button className="btn btn-primary btn-wide" disabled={busy}>{busy?"Memeriksa...":"Pulihkan sesi"}</button></form><Link to="/mulai" className="back-link centered">Kembali</Link></div></div>;
+ return <div className="login-page"><div className="login-card"><Brand/><div className="eyebrow">PEMULIHAN SESI</div><h1>Pulihkan ujian</h1><p>Masukkan nama peserta dan kode pemulihan pendek yang diberikan saat sesi dibuat. Sesi yang masih berjalan akan dilanjutkan dari jawaban terakhir; sesi yang sudah selesai akan membuka halaman hasil dan pembahasan.</p><form onSubmit={recover}><label>Nama peserta</label><input className="text-input" value={name} onChange={e=>setName(e.target.value)} required/><label>Kode pemulihan</label><input className="text-input" placeholder="XXXX-XXXX" value={token} onChange={e=>setToken(e.target.value)} required/>{error&&<div className="error-text">{error}</div>}<button className="btn btn-primary btn-wide" disabled={busy}>{busy?"Memeriksa...":"Pulihkan sesi"}</button></form><Link to="/mulai" className="back-link centered">Kembali</Link></div></div>;
 }
 
 function Exam() {
