@@ -53,11 +53,23 @@ function Start() {
 function Exam() {
   const {sessionId}=useParams(); const nav=useNavigate(); const [idx,setIdx]=useState(0); const [answers,setAnswers]=useState<Record<string,string>>({}); const [seconds,setSeconds]=useState(30*60); const [showSubmit,setShowSubmit]=useState(false);
   const session=JSON.parse(localStorage.getItem("cpns_active_session")||"{}");
-  const qs=useMemo(()=> {
-    const category=session.category||"ALL";
-    const base=category==="ALL"?demoQuestions:demoQuestions.filter(q=>q.category===category);
-    return base.length?base:demoQuestions;
-  },[session.category]);
+ const [qs, setQs] = useState(demoQuestions);
+useEffect(() => {
+  const apiUrl = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
+  if (!apiUrl) return;
+  const cat = session.category || "ALL";
+  const lim = session.count || "30";
+  fetch(`${apiUrl}/api/v1/questions?category=${cat}&limit=${lim}`)
+    .then((r) => r.json())
+    .then((j) => {
+      if (Array.isArray(j.data) && j.data.length > 0) {
+        setQs(j.data);
+        localStorage.setItem("cpns_active_questions", JSON.stringify(j.data));
+      }
+    })
+    .catch(() => {});
+}, [session.category, session.count]);
+
   const q=qs[idx%qs.length];
   useEffect(()=>{ if(session.mode!=="simulation") return; const t=setInterval(()=>setSeconds(s=>Math.max(0,s-1)),1000); return ()=>clearInterval(t); },[session.mode]);
   useEffect(()=>{ localStorage.setItem("cpns_answers_"+sessionId,JSON.stringify(answers)); },[answers,sessionId]);
@@ -93,6 +105,106 @@ function AdminDashboard() {
 }
 function AdminStat({label,value,note,icon}:any){return <div className="admin-stat"><div className="stat-icon">{icon}</div><span>{label}</span><b>{value}</b><small>{note}</small></div>}
 function AdminPage({title,desc}:any){return <AdminLayout><div className="admin-content"><div className="admin-welcome"><div><div className="eyebrow">MANAJEMEN</div><h1>{title}</h1><p>{desc}</p></div></div><div className="admin-panel"><div className="empty-state"><div><FileText/></div><b>Modul belum tersambung</b><span>Halaman ini sudah disiapkan. Integrasikan endpoint Worker dan database untuk mengaktifkan datanya.</span></div></div></div></AdminLayout>}
+
+function QuestionsAdmin() {
+  const [questions, setQuestions] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [msg, setMsg] = useState("");
+  const apiUrl = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
+
+  async function loadQuestions() {
+    if (!apiUrl) return;
+    setLoading(true);
+    const { supabase } = await import("./lib/supabase");
+    const { data: s } = (await supabase?.auth.getSession()) || { data: { session: null } };
+    const token = s.session?.access_token;
+    if (!token) { setLoading(false); return; }
+
+    const res = await fetch(`${apiUrl}/api/v1/admin/questions`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (res.ok) {
+      const json = await res.json();
+      setQuestions(json.data || []);
+    }
+    setLoading(false);
+  }
+
+  async function publishAll(id?: string) {
+    const { supabase } = await import("./lib/supabase");
+    const { data: s } = (await supabase?.auth.getSession()) || { data: { session: null } };
+    const token = s.session?.access_token;
+    if (!token) return;
+
+    const res = await fetch(`${apiUrl}/api/v1/admin/questions/publish`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(id ? { id } : {}),
+    });
+    if (res.ok) {
+      setMsg(id ? "Soal berhasil dipublikasikan!" : "Semua soal draf berhasil dipublikasikan!");
+      loadQuestions();
+    }
+  }
+
+  useEffect(() => { loadQuestions(); }, []);
+
+  return (
+    <AdminLayout>
+      <div className="admin-content">
+        <div className="admin-welcome">
+          <div>
+            <div className="eyebrow">BANK SOAL</div>
+            <h1>Bank soal ({questions.length})</h1>
+            <p>Periksa hasil ekstraksi PDF dan publikasikan agar muncul di ujian peserta.</p>
+          </div>
+          <button className="btn btn-primary" onClick={() => publishAll()} type="button">
+            Publish Semua Draf
+          </button>
+        </div>
+
+        {msg && <p style={{ color: "#15803d", fontWeight: 600, marginBottom: "12px" }}>{msg}</p>}
+
+        <div className="admin-panel">
+          {loading ? (
+            <p>Memuat soal dari database...</p>
+          ) : questions.length === 0 ? (
+            <p>Belum ada soal. Pastikan proses Impor PDF sudah berstatus REVIEW (100%).</p>
+          ) : (
+            <div style={{ display: "grid", gap: "14px" }}>
+              {questions.map((q, i) => (
+                <div key={q.id} style={{ padding: "14px", border: "1px solid #e2e8f0", borderRadius: "10px" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "8px" }}>
+                    <span className="question-category">#{i + 1} · {q.category}</span>
+                    <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                      <span className="status-badge">{q.status.toUpperCase()}</span>
+                      {q.status !== "published" && (
+                        <button className="btn btn-primary" style={{ padding: "4px 10px", fontSize: "12px" }} onClick={() => publishAll(q.id)}>
+                          Publish
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <b>{q.question_text}</b>
+                  <ul style={{ marginTop: "8px", paddingLeft: "18px", fontSize: "14px" }}>
+                    {(q.question_options || [])
+                      .sort((a: any, b: any) => a.sort_order - b.sort_order)
+                      .map((o: any) => (
+                        <li key={o.id} style={{ fontWeight: o.option_label === q.correct_option_label ? 700 : 400 }}>
+                          {o.option_label}. {o.option_text} {o.option_label === q.correct_option_label ? "✓" : ""}
+                        </li>
+                      ))}
+                  </ul>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </AdminLayout>
+  );
+}
+
 
 function PdfAdmin() {
   const [file, setFile] = useState<File | null>(null);
@@ -272,6 +384,19 @@ function PdfAdmin() {
 
 function AdminGuard({children}: any){return <>{children}</>;}
 export default function App(){
-  return <Routes><Route path="/" element={<Home/>}/><Route path="/mulai" element={<Start/>}/><Route path="/ujian/:sessionId" element={<Exam/>}/><Route path="/hasil/:sessionId" element={<Result/>}/><Route path="/admin/login" element={<AdminLogin/>}/><Route path="/admin" element={<Navigate to="/admin/dashboard" replace/>}/>
-  <Route path="/admin/dashboard" element={<AdminGuard><AdminDashboard/></AdminGuard>}/><Route path="/admin/questions" element={<AdminGuard><AdminPage title="Bank soal" desc="Kelola soal TWK, TIU, dan TKP."/ ></AdminGuard>}/><Route path="/admin/pdf" element={<AdminGuard><PdfAdmin/></AdminGuard>}/><Route path="/admin/participants" element={<AdminGuard><AdminPage title="Peserta" desc="Daftar peserta dan riwayat aktivitas."/ ></AdminGuard>}/><Route path="/admin/settings" element={<AdminGuard><AdminPage title="Pengaturan ujian" desc="Atur kategori, jumlah soal, durasi, dan skema penilaian."/ ></AdminGuard>}/><Route path="*" element={<Navigate to="/" replace/>}/></Routes>;
+  return <Routes>
+    <Route path="/" element={<Home/>}/>
+    <Route path="/mulai" element={<Start/>}/>
+    <Route path="/ujian/:sessionId" element={<Exam/>}/>
+    <Route path="/hasil/:sessionId" element={<Result/>}/>
+    <Route path="/admin/login" element={<AdminLogin/>}/>
+    <Route path="/admin" element={<Navigate to="/admin/dashboard" replace/>}/>
+    <Route path="/admin/dashboard" element={<AdminGuard><AdminDashboard/></AdminGuard>}/>
+    <Route path="/admin/questions" element={<AdminGuard><QuestionsAdmin/></AdminGuard>}/>
+    <Route path="/admin/pdf" element={<AdminGuard><PdfAdmin/></AdminGuard>}/>
+    <Route path="/admin/participants" element={<AdminGuard><AdminPage title="Peserta" desc="Daftar peserta dan riwayat aktivitas."/></AdminGuard>}/>
+    <Route path="/admin/settings" element={<AdminGuard><AdminPage title="Pengaturan ujian" desc="Atur kategori, jumlah soal, durasi, dan skema penilaian."/></AdminGuard>}/>
+    <Route path="*" element={<Navigate to="/" replace/>}/>
+  </Routes>;
 }
+

@@ -17,7 +17,7 @@ const app = new Hono<{ Bindings: Bindings }>();
 app.use(
   "/api/*",
   cors({
-    origin: ["http://localhost:5173", "https://pages.dev"],
+   origin: ["http://localhost:5173", "https://cpns-tryout.pages.dev"],
     allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allowHeaders: ["Content-Type", "Authorization", "X-Participant-Token"],
   })
@@ -202,6 +202,77 @@ app.post("/api/v1/admin/pdf", async (c) => {
     job,
   });
 });
+
+
+// 1. Ambil daftar soal untuk Admin (status review & published)
+app.get("/api/v1/admin/questions", async (c) => {
+  const admin = await verifyAdmin(c);
+  if (!admin) return c.json({ error: { code: "UNAUTHORIZED", message: "Sesi admin tidak valid." } }, 401);
+
+  const sbUrl = c.env.SUPABASE_URL.replace(/\/+$/, "");
+  const sbKey = getSupabaseKey(c.env);
+  const res = await fetch(
+    `${sbUrl}/rest/v1/questions?select=id,category,topic,question_text,explanation,correct_option_label,status,created_at,question_options(id,option_label,option_text,score,sort_order)&order=created_at.desc&limit=200`,
+    { headers: { apikey: sbKey, Authorization: `Bearer ${sbKey}` } }
+  );
+  const data = res.ok ? await res.json() : [];
+  return c.json({ data });
+});
+
+// 2. Publish soal (atau semua soal status review sekaligus)
+app.post("/api/v1/admin/questions/publish", async (c) => {
+  const admin = await verifyAdmin(c);
+  if (!admin) return c.json({ error: { code: "UNAUTHORIZED", message: "Sesi admin tidak valid." } }, 401);
+
+  const body = await c.req.json().catch(() => ({}));
+  const sbUrl = c.env.SUPABASE_URL.replace(/\/+$/, "");
+  const sbKey = getSupabaseKey(c.env);
+  const filter = body?.id ? `id=eq.${body.id}` : `status=eq.review`;
+
+  const res = await fetch(`${sbUrl}/rest/v1/questions?${filter}`, {
+    method: "PATCH",
+    headers: {
+      apikey: sbKey,
+      Authorization: `Bearer ${sbKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ status: "published" }),
+  });
+  if (!res.ok) return c.json({ error: { code: "DB_ERROR", message: "Gagal memublikasikan soal." } }, 500);
+  return c.json({ ok: true });
+});
+
+// 3. Ambil soal berstatus 'published' untuk Peserta Ujian
+app.get("/api/v1/questions", async (c) => {
+  const category = (c.req.query("category") || "ALL").toUpperCase();
+  const limit = Math.min(110, Math.max(1, Number(c.req.query("limit") || 30)));
+  const sbUrl = c.env.SUPABASE_URL.replace(/\/+$/, "");
+  const sbKey = getSupabaseKey(c.env);
+
+  const catFilter = category !== "ALL" && ["TWK", "TIU", "TKP"].includes(category) ? `&category=eq.${category}` : "";
+  const res = await fetch(
+    `${sbUrl}/rest/v1/questions?select=id,category,topic,question_text,explanation,tips,correct_option_label,question_options(option_label,option_text,score,sort_order)&status=eq.published${catFilter}&order=created_at.asc&limit=${limit}`,
+    { headers: { apikey: sbKey, Authorization: `Bearer ${sbKey}` } }
+  );
+  const rows: any[] = res.ok ? await res.json() : [];
+
+  const formatted = rows.map((q) => ({
+    id: q.id,
+    category: q.category,
+    topic: q.topic || "Umum",
+    text: q.question_text,
+    answer: q.correct_option_label || "",
+    explanation: q.explanation || "Belum ada pembahasan.",
+    trick: q.tips || "Baca pertanyaan dengan teliti sebelum memilih jawaban.",
+    options: (q.question_options || [])
+      .sort((a: any, b: any) => a.sort_order - b.sort_order)
+      .map((o: any) => ({ label: o.option_label, text: o.option_text, score: o.score })),
+  }));
+
+  return c.json({ data: formatted });
+});
+
+
 
 app.notFound((c) => c.json({ error: { code: "NOT_FOUND", message: "Endpoint tidak ditemukan." } }, 404));
 app.onError((err, c) => {
