@@ -144,6 +144,19 @@ app.use("/api/*", cors({
   maxAge: 86400
 }));
 app.get("/api/v1/health", c => c.json({ ok: true, service: "cpns-tryout-api", env: c.env.APP_ENV }));
+app.get("/api/v1/meta/counts", async c => {
+  let available: any[];
+  if (pubCache && Date.now() - pubCache.at < PUB_CACHE_TTL) {
+    available = pubCache.data;
+  } else {
+    const qr = await fetch(`${c.env.SUPABASE_URL}/rest/v1/questions?status=eq.published&select=id,category,topic,question_text,explanation,tips,correct_option_label,question_options(option_label,option_text,score),question_media(id,media_type,alt_text,sort_order)&limit=1000`, {headers:sbHeaders(c.env)});
+    available = await qr.json(); if(!qr.ok) return c.json({error:{message:"Tidak dapat mengambil bank soal."}},500);
+    pubCache = { at: Date.now(), data: available };
+  }
+  const counts: Record<string, number> = { TWK: 0, TIU: 0, TKP: 0 };
+  for (const q of available) if (counts[q.category] != null) counts[q.category]++;
+  return c.json({ data: { ...counts, total: available.length } });
+});
 app.get("/api/v1/admin/me", adminAuth, c => c.json({ id: c.get("adminId"), email: c.get("adminEmail"), role: "admin" }));
 async function sha256(value: string) { const bytes = new TextEncoder().encode(value); const digest = await crypto.subtle.digest("SHA-256", bytes); return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2,"0")).join(""); }
 function randomToken() { const bytes = crypto.getRandomValues(new Uint8Array(32)); return btoa(String.fromCharCode(...bytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/g,""); }
