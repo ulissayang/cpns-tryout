@@ -151,6 +151,7 @@ function shortCode(){const alphabet="ABCDEFGHJKMNPQRSTUVWXYZ23456789";const byte
 function formatCode(s:string){return s.slice(0,4)+"-"+s.slice(4);}
 function normalizeCode(s:string){return s.toUpperCase().replace(/[^A-Z0-9]/g,"");}
 let pubCache: { at: number; data: any[] } | null = null;
+const recoverHits: number[] = [];
 const PUB_CACHE_TTL = 60000;
 function bustPubCache() { pubCache = null; }
 function shuffle<T>(items: T[]): T[] { const a = [...items]; for(let i=a.length-1;i>0;i--){const j=crypto.getRandomValues(new Uint32Array(1))[0]%(i+1);[a[i],a[j]]=[a[j],a[i]];} return a; }
@@ -169,6 +170,19 @@ app.post("/api/v1/sessions", async c => {
   const name = String(body?.participant_name||"").trim(); const category = body?.exam_type || "all"; const mode = body?.mode;
   const count = Number(body?.question_count || 30);
   if(name.length<2 || name.length>100 || !["all","TWK","TIU","TKP"].includes(category) || !["practice","simulation"].includes(mode) || !Number.isInteger(count) || count<1 || count>110) return c.json({error:{code:"INVALID_INPUT",message:"Nama, kategori, mode, atau jumlah soal tidak valid."}},400);
+  // Batas anti-lonjakan: maks 300 sesi baru per jam (global), maks 3 sesi berjalan per nama.
+  const hourAgo = new Date(Date.now()-3600*1000).toISOString();
+  const cntRes = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions?started_at=gte.${hourAgo}&select=id&limit=301`,{headers:sbHeaders(c.env)});
+  const cntRows:any[] = (await cntRes.json().catch(()=>[])) as any[];
+  if(cntRes.ok && cntRows.length>=300) return c.json({error:{code:"RATE_LIMIT",message:"Server sedang sibuk. Coba lagi beberapa menit lagi."}},429);
+  const pRes = await fetch(`${c.env.SUPABASE_URL}/rest/v1/participants?display_name=eq.${encodeURIComponent(name)}&select=id&limit=50`,{headers:sbHeaders(c.env)});
+  const pRows:any[] = (await pRes.json().catch(()=>[])) as any[];
+  if(pRes.ok && pRows.length){
+    const ids = pRows.map((x:any)=>x.id).join(",");
+    const sRes = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions?participant_id=in.(${ids})&status=eq.in_progress&select=id&limit=4`,{headers:sbHeaders(c.env)});
+    const sRows:any[] = (await sRes.json().catch(()=>[])) as any[];
+    if(sRes.ok && sRows.length>=3) return c.json({error:{code:"TOO_MANY_ACTIVE",message:"Nama ini sudah punya 3 sesi yang belum selesai. Selesaikan atau pulihkan sesi yang ada dulu."}},429);
+  }
   let available: any[];
   if (pubCache && Date.now() - pubCache.at < PUB_CACHE_TTL) {
     available = pubCache.data;
@@ -208,6 +222,9 @@ app.post("/api/v1/sessions", async c => {
 });
 app.post("/api/v1/sessions/recover", async c=>{
   const body:any=await c.req.json().catch(()=>null);const name=String(body?.participant_name||"").trim();const token=String(body?.recovery_token||"").trim();const norm=normalizeCode(token);if(name.length<2||norm.length<6)return c.json({error:{message:"Nama dan kode pemulihan wajib diisi."}},400);
+  const nowTs=Date.now(); while(recoverHits.length && nowTs-recoverHits[0]>60000) recoverHits.shift();
+  if(recoverHits.length>=20) return c.json({error:{message:"Terlalu banyak percobaan. Tunggu sebentar lalu coba lagi."}},429);
+  recoverHits.push(nowTs);
   let rows:any[]=[];let ok=false;
   for(const hash of [await sha256(norm), await sha256(token)]){const r=await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions?recovery_token_hash=eq.${hash}&select=id,participant_id,mode,status,expires_at,duration_seconds,started_at`,{headers:sbHeaders(c.env)});rows=await r.json();ok=r.ok;if(ok&&rows.length)break;}
   if(!ok||!rows.length)return c.json({error:{message:"Sesi tidak ditemukan. Periksa nama dan kode pemulihan."}},404);
@@ -361,7 +378,7 @@ app.patch("/api/v1/admin/questions/:id/publish", adminAuth, async c => {
 app.post("/api/v1/admin/pdf", adminAuth, async c => {
   const form = await c.req.formData(); const file: any = form.get("file");
   if (!(file instanceof File) || file.type !== "application/pdf" || !file.size) return c.json({ error: { message: "Pilih file PDF yang valid." } }, 400);
-  if (file.size > 50 * 1024 * 1024) return c.json({ error: { message: "Ukuran PDF maksimal 50 MB." } }, 413);
+  if (file.size > 10 * 1024 * 1024) return c.json({ error: { message: "Ukuran PDF maksimal 10 MB." } }, 413);
   const id = crypto.randomUUID(); const safe = file.name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(-100); const key = `pdf-sources/${id}/${safe}`;
   await c.env.PDF_BUCKET.put(key, file.stream(), { httpMetadata: { contentType: "application/pdf" }, customMetadata: { uploadedBy: c.get("adminId") } });
   const headers = { ...sbHeaders(c.env), Prefer: "return=representation" };
