@@ -165,6 +165,7 @@ function formatCode(s:string){return s.slice(0,4)+"-"+s.slice(4);}
 function normalizeCode(s:string){return s.toUpperCase().replace(/[^A-Z0-9]/g,"");}
 let pubCache: { at: number; data: any[] } | null = null;
 const recoverHits: number[] = [];
+const historyHits: number[] = [];
 const PUB_CACHE_TTL = 60000;
 function bustPubCache() { pubCache = null; }
 function shuffle<T>(items: T[]): T[] { const a = [...items]; for(let i=a.length-1;i>0;i--){const j=crypto.getRandomValues(new Uint32Array(1))[0]%(i+1);[a[i],a[j]]=[a[j],a[i]];} return a; }
@@ -220,9 +221,35 @@ app.post("/api/v1/sessions", async c => {
     selected = shuffle(byCat[category]||[]).slice(0,count);
   }
   if(selected.length<count) return c.json({error:{code:"NOT_ENOUGH_QUESTIONS",message:`Soal terbit tersedia ${totalAvail}, sedangkan ${count} dibutuhkan.`}},409);
-  const participantRes = await fetch(`${c.env.SUPABASE_URL}/rest/v1/participants`,{method:"POST",headers:{...sbHeaders(c.env),Prefer:"return=representation"},body:JSON.stringify({display_name:name})});
-  const participants:any[] = await participantRes.json(); if(!participantRes.ok) return c.json({error:{message:"Gagal membuat peserta."}},500);
-  const participant = participants[0]; const code = shortCode(); const recoveryToken = formatCode(code); const tokenHash = await sha256(code);
+  // Identitas peserta tetap: nama + kode peserta. Kode sama = peserta yang sama lintas sesi.
+  let participant: any = null;
+  let participantCodeOut = "";
+  const pCodeNorm = normalizeCode(String(body?.participant_code||"").trim());
+  if (pCodeNorm.length >= 4) {
+    const pHash = await sha256(pCodeNorm);
+    const lr = await fetch(`${c.env.SUPABASE_URL}/rest/v1/participants?display_name=eq.${encodeURIComponent(name)}&access_code_hash=eq.${pHash}&select=id,display_name&limit=1`,{headers:sbHeaders(c.env)});
+    const lrows:any[] = (await lr.json().catch(()=>[])) as any[];
+    if (lr.ok && lrows.length) { participant = lrows[0]; participantCodeOut = formatCode(pCodeNorm.slice(0,8)); }
+    else if (lr.ok) {
+      const cr = await fetch(`${c.env.SUPABASE_URL}/rest/v1/participants`,{method:"POST",headers:{...sbHeaders(c.env),Prefer:"return=representation"},body:JSON.stringify({display_name:name,access_code_hash:pHash})});
+      const crows:any[] = (await cr.json().catch(()=>[])) as any[];
+      if (cr.ok && crows.length) { participant = crows[0]; participantCodeOut = formatCode(pCodeNorm.slice(0,8)); }
+    }
+  }
+  if (!participant) {
+    const gen = shortCode(); participantCodeOut = formatCode(gen);
+    const gHash = await sha256(gen);
+    let cr = await fetch(`${c.env.SUPABASE_URL}/rest/v1/participants`,{method:"POST",headers:{...sbHeaders(c.env),Prefer:"return=representation"},body:JSON.stringify({display_name:name,access_code_hash:gHash})});
+    let crows:any[] = (await cr.json().catch(()=>[])) as any[];
+    if (!cr.ok) { // kolom access_code_hash mungkin belum ada -> jalur lama
+      cr = await fetch(`${c.env.SUPABASE_URL}/rest/v1/participants`,{method:"POST",headers:{...sbHeaders(c.env),Prefer:"return=representation"},body:JSON.stringify({display_name:name})});
+      crows = (await cr.json().catch(()=>[])) as any[];
+      participantCodeOut = "";
+    }
+    if (!cr.ok || !crows.length) return c.json({error:{message:"Gagal membuat peserta."}},500);
+    participant = crows[0];
+  }
+  const code = shortCode(); const recoveryToken = formatCode(code); const tokenHash = await sha256(code);
   const duration = mode === "simulation" ? Math.ceil(count * (100*60/110)) : 0;
   const expires = mode === "simulation" ? new Date(Date.now()+duration*1000).toISOString() : null;
   const sessionRes = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions`,{method:"POST",headers:{...sbHeaders(c.env),Prefer:"return=representation"},body:JSON.stringify({participant_id:participant.id,mode,status:"in_progress",duration_seconds:duration,expires_at:expires,recovery_token_hash:tokenHash})});
@@ -231,7 +258,44 @@ app.post("/api/v1/sessions", async c => {
   const insert = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_session_questions`,{method:"POST",headers:sbHeaders(c.env),body:JSON.stringify(rows)});
   if(!insert.ok) return c.json({error:{message:"Sesi dibuat tetapi snapshot soal gagal disimpan. Hubungi administrator."}},500);
   const questions = rows.map((r:any)=>({id:r.question_id,category:r.question_snapshot_json.category,topic:r.question_snapshot_json.topic,text:r.question_snapshot_json.question_text,media:r.question_snapshot_json.media||[],options:r.question_snapshot_json.options.map((o:any)=>({label:o.option_label,text:o.option_text}))}));
-  return c.json({data:{id:session.id,name,mode,category,question_count:count,expires_at:expires,duration_seconds:duration,recovery_token:recoveryToken,questions}},201);
+  return c.json({data:{id:session.id,name,mode,category,question_count:count,expires_at:expires,duration_seconds:duration,recovery_token:recoveryToken,participant_code:participantCodeOut,questions}},201);
+});
+app.post("/api/v1/sessions/history", async c => {
+  const nowTs=Date.now(); while(historyHits.length && nowTs-historyHits[0]>60000) historyHits.shift();
+  if(historyHits.length>=20) return c.json({error:{message:"Terlalu banyak percobaan. Tunggu sebentar lalu coba lagi."}},429);
+  historyHits.push(nowTs);
+  const body:any = await c.req.json().catch(()=>null);
+  const name = String(body?.participant_name||"").trim();
+  const norm = normalizeCode(String(body?.participant_code||"").trim());
+  if (name.length<2 || norm.length<4) return c.json({error:{message:"Nama dan kode peserta wajib diisi."}},400);
+  const hash = await sha256(norm);
+  const pr = await fetch(`${c.env.SUPABASE_URL}/rest/v1/participants?display_name=eq.${encodeURIComponent(name)}&access_code_hash=eq.${hash}&select=id,display_name&limit=1`,{headers:sbHeaders(c.env)});
+  const prows:any[] = (await pr.json().catch(()=>[])) as any[];
+  if (!pr.ok || !prows.length) return c.json({error:{message:"Peserta tidak ditemukan. Periksa nama dan kode peserta."}},404);
+  const sr = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions?participant_id=eq.${prows[0].id}&select=id,mode,status,started_at,submitted_at,exam_results(total_score,category_scores_json,correct_count,wrong_count,unanswered_count)&order=started_at.desc&limit=50`,{headers:sbHeaders(c.env)});
+  const srows:any[] = (await sr.json().catch(()=>[])) as any[];
+  if (!sr.ok) return c.json({error:{message:"Gagal memuat riwayat."}},500);
+  const sessions = srows.map((s:any)=>({id:s.id,mode:s.mode,status:s.status,started_at:s.started_at,submitted_at:s.submitted_at,total_score:s.exam_results?.[0]?.total_score ?? s.exam_results?.total_score ?? null,category_scores:s.exam_results?.[0]?.category_scores_json ?? s.exam_results?.category_scores_json ?? null,correct_count:s.exam_results?.[0]?.correct_count ?? s.exam_results?.correct_count ?? null}));
+  return c.json({data:{name:prows[0].display_name,sessions}});
+});
+app.post("/api/v1/sessions/history/open", async c => {
+  const body:any = await c.req.json().catch(()=>null);
+  const name = String(body?.participant_name||"").trim();
+  const norm = normalizeCode(String(body?.participant_code||"").trim());
+  const sessionId = String(body?.session_id||"");
+  if (name.length<2 || norm.length<4 || !/^[0-9a-fA-F-]{36}$/.test(sessionId)) return c.json({error:{message:"Data tidak valid."}},400);
+  const hash = await sha256(norm);
+  const pr = await fetch(`${c.env.SUPABASE_URL}/rest/v1/participants?display_name=eq.${encodeURIComponent(name)}&access_code_hash=eq.${hash}&select=id&limit=1`,{headers:sbHeaders(c.env)});
+  const prows:any[] = (await pr.json().catch(()=>[])) as any[];
+  if (!pr.ok || !prows.length) return c.json({error:{message:"Peserta tidak ditemukan."}},404);
+  const sr = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions?id=eq.${encodeURIComponent(sessionId)}&participant_id=eq.${prows[0].id}&select=id,status,mode,expires_at,duration_seconds`,{headers:sbHeaders(c.env)});
+  const srows:any[] = (await sr.json().catch(()=>[])) as any[];
+  if (!sr.ok || !srows.length) return c.json({error:{message:"Sesi tidak ditemukan."}},404);
+  const session = srows[0];
+  const code = shortCode(); const tokenHash = await sha256(code);
+  const ur = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions?id=eq.${encodeURIComponent(sessionId)}`,{method:"PATCH",headers:sbHeaders(c.env),body:JSON.stringify({recovery_token_hash:tokenHash})});
+  if (!ur.ok) return c.json({error:{message:"Gagal membuka sesi."}},500);
+  return c.json({data:{id:session.id,status:session.status,mode:session.mode,expires_at:session.expires_at,duration_seconds:session.duration_seconds,recovery_token:formatCode(code)}});
 });
 app.post("/api/v1/sessions/recover", async c=>{
   const body:any=await c.req.json().catch(()=>null);const name=String(body?.participant_name||"").trim();const token=String(body?.recovery_token||"").trim();const norm=normalizeCode(token);if(name.length<2||norm.length<6)return c.json({error:{message:"Nama dan kode pemulihan wajib diisi."}},400);
@@ -452,6 +516,26 @@ app.get("/api/v1/admin/participants", adminAuth, async c => {
     unanswered_count: s.exam_results?.[0]?.unanswered_count ?? s.exam_results?.unanswered_count ?? null
   }));
   return c.json({ data });
+});
+app.post("/api/v1/admin/questions/bulk-delete-texts", adminAuth, async c => {
+  bustPubCache();
+  const body:any = await c.req.json().catch(()=>null);
+  const texts: string[] = Array.isArray(body?.texts) ? body.texts.slice(0,300) : [];
+  if (!texts.length) return c.json({ error: { message: "Daftar teks kosong." } }, 400);
+  const norm = (s:string)=>String(s||"").trim().replace(/\s+/g," ").toLowerCase();
+  const r = await fetch(`${c.env.SUPABASE_URL}/rest/v1/questions?status=neq.archived&select=id,question_text&limit=1000`, { headers: sbHeaders(c.env) });
+  const rows:any[] = (await r.json().catch(()=>[])) as any[];
+  if (!r.ok) return c.json({ error: { message: "Gagal memuat daftar soal." } }, 500);
+  let deleted=0, hard=0, archived=0; const missed:string[]=[];
+  for (const tx of texts) {
+    const n = norm(tx);
+    let q = rows.find((x:any)=>norm(x.question_text)===n);
+    if (!q) { const pre=n.slice(0,40); const cand=rows.filter((x:any)=>norm(x.question_text).startsWith(pre)||pre.startsWith(norm(x.question_text).slice(0,40))); if (cand.length===1) q=cand[0]; }
+    if (!q) { missed.push(String(tx).slice(0,60)); continue; }
+    const mode = await deleteQuestion(c, q.id);
+    if (mode==="hard") { deleted++; hard++; } else if (mode==="archived") { deleted++; archived++; } else missed.push(String(tx).slice(0,60));
+  }
+  return c.json({ data: { deleted, hard, archived, missed } });
 });
 app.delete("/api/v1/admin/participants/:id", adminAuth, async c => {
   const id = c.req.param("id");
