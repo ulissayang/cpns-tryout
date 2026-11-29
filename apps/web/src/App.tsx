@@ -93,7 +93,181 @@ function AdminDashboard() {
 }
 function AdminStat({label,value,note,icon}:any){return <div className="admin-stat"><div className="stat-icon">{icon}</div><span>{label}</span><b>{value}</b><small>{note}</small></div>}
 function AdminPage({title,desc}:any){return <AdminLayout><div className="admin-content"><div className="admin-welcome"><div><div className="eyebrow">MANAJEMEN</div><h1>{title}</h1><p>{desc}</p></div></div><div className="admin-panel"><div className="empty-state"><div><FileText/></div><b>Modul belum tersambung</b><span>Halaman ini sudah disiapkan. Integrasikan endpoint Worker dan database untuk mengaktifkan datanya.</span></div></div></div></AdminLayout>}
-function PdfAdmin(){return <AdminLayout><div className="admin-content"><div className="admin-welcome"><div><div className="eyebrow">BANK SOAL</div><h1>Impor PDF</h1><p>Unggah sumber soal untuk diproses menjadi draft bank soal.</p></div></div><div className="admin-panel"><div className="upload-drop"><UploadCloud size={36}/><h3>Unggah PDF sumber soal</h3><p>Format PDF. Setelah backend aktif, file akan disimpan ke Cloudflare R2 dan masuk antrean pemrosesan.</p><input type="file" accept="application/pdf" disabled/><small>Upload belum aktif pada starter ini — perlu konfigurasi R2, Worker, dan PDF processor.</small></div></div><div className="admin-panel"><h2>Alur review</h2><div className="review-steps"><span>1. Upload PDF</span><ArrowRight/><span>2. Ekstraksi teks & gambar</span><ArrowRight/><span>3. Review admin</span><ArrowRight/><span>4. Publish</span></div></div></div></AdminLayout>}
+
+function PdfAdmin() {
+  const [file, setFile] = useState<File | null>(null);
+  const [category, setCategory] = useState("TWK");
+  const [loading, setLoading] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState("");
+  const [items, setItems] = useState<any[]>([]);
+
+  const apiUrl = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
+
+  async function loadHistory() {
+    if (!apiUrl) return;
+    const { supabase } = await import("./lib/supabase");
+    const { data: sessionData } = (await supabase?.auth.getSession()) || { data: { session: null } };
+    const token = sessionData.session?.access_token;
+    if (!token) return;
+
+    const res = await fetch(`${apiUrl}/api/v1/admin/pdf`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (res.ok) {
+      const json = await res.json();
+      setItems(json.data || []);
+    }
+  }
+
+  useEffect(() => {
+    loadHistory();
+  }, []);
+
+  async function handleUpload(e: React.FormEvent) {
+    e.preventDefault();
+    setMsg("");
+    setErr("");
+    if (!file) {
+      setErr("Pilih file PDF terlebih dahulu.");
+      return;
+    }
+    if (!apiUrl) {
+      setErr("VITE_API_URL belum dikonfigurasi.");
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const { supabase } = await import("./lib/supabase");
+      const { data: sessionData } = (await supabase?.auth.getSession()) || { data: { session: null } };
+      const token = sessionData.session?.access_token;
+      if (!token) {
+        setErr("Sesi admin habis. Silakan login ulang di /admin/login.");
+        setLoading(false);
+        return;
+      }
+
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("category", category);
+
+      const res = await fetch(`${apiUrl}/api/v1/admin/pdf`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: fd,
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setErr(json?.error?.message || "Gagal mengunggah PDF.");
+      } else {
+        setMsg(json.message || "PDF berhasil diunggah dan sedang diproses.");
+        setFile(null);
+        await loadHistory();
+      }
+    } catch (error: any) {
+      setErr(error?.message || "Gagal terhubung ke server API.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <AdminLayout>
+      <div className="admin-content">
+        <div className="admin-welcome">
+          <div>
+            <div className="eyebrow">BANK SOAL</div>
+            <h1>Impor PDF</h1>
+            <p>Unggah sumber soal untuk diproses menjadi draft bank soal.</p>
+          </div>
+          <button className="btn btn-light" onClick={loadHistory} type="button">
+            Segarkan status
+          </button>
+        </div>
+
+        <div className="admin-panel">
+          <form className="upload-drop" onSubmit={handleUpload}>
+            <UploadCloud size={36} />
+            <h3>Unggah PDF sumber soal</h3>
+            <p>Pilih kategori utama dan file PDF. File akan disimpan ke R2 lalu diekstrak oleh PDF Processor.</p>
+
+            <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", justifyContent: "center", margin: "12px 0" }}>
+              <select
+                className="text-input"
+                style={{ width: "auto" }}
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+              >
+                <option value="TWK">Kategori: TWK</option>
+                <option value="TIU">Kategori: TIU</option>
+                <option value="TKP">Kategori: TKP</option>
+              </select>
+
+              <input
+                type="file"
+                accept="application/pdf"
+                onChange={(e) => setFile(e.target.files?.[0] || null)}
+              />
+            </div>
+
+            <button className="btn btn-primary" type="submit" disabled={!file || loading}>
+              {loading ? "Mengunggah & memproses..." : "Upload & Proses PDF"}
+            </button>
+
+            {msg && <p style={{ color: "#15803d", fontWeight: 600, marginTop: "10px" }}>{msg}</p>}
+            {err && <div className="error-text" style={{ marginTop: "10px" }}>{err}</div>}
+          </form>
+        </div>
+
+        <div className="admin-panel">
+          <h2>Riwayat Impor PDF</h2>
+          {items.length === 0 ? (
+            <p style={{ color: "#64748b", marginTop: "8px" }}>Belum ada file PDF yang diunggah.</p>
+          ) : (
+            <div style={{ marginTop: "12px", display: "grid", gap: "10px" }}>
+              {items.map((item) => {
+                const job = item.pdf_processing_jobs?.[0];
+                return (
+                  <div
+                    key={item.id}
+                    style={{
+                      padding: "12px 16px",
+                      border: "1px solid #e2e8f0",
+                      borderRadius: "10px",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: "8px",
+                    }}
+                  >
+                    <div>
+                      <b>{item.original_filename}</b>
+                      <div style={{ fontSize: "13px", color: "#64748b" }}>
+                        Key: {item.r2_key}
+                      </div>
+                      {job?.error_message && (
+                        <div style={{ fontSize: "12px", color: "#dc2626", marginTop: "4px" }}>
+                          Error: {job.error_message}
+                        </div>
+                      )}
+                    </div>
+                    <span className="status-badge">
+                      {job ? `${job.status.toUpperCase()} (${job.progress}%)` : item.status}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    </AdminLayout>
+  );
+}
+
+
 function AdminGuard({children}: any){return <>{children}</>;}
 export default function App(){
   return <Routes><Route path="/" element={<Home/>}/><Route path="/mulai" element={<Start/>}/><Route path="/ujian/:sessionId" element={<Exam/>}/><Route path="/hasil/:sessionId" element={<Result/>}/><Route path="/admin/login" element={<AdminLogin/>}/><Route path="/admin" element={<Navigate to="/admin/dashboard" replace/>}/>
