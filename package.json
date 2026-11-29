@@ -1,0 +1,12 @@
+{
+  "name": "cpns-tryout",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": ["apps/web", "apps/worker"],
+  "scripts": {
+    "dev": "npm run dev --workspace @cpns/web",
+    "dev:worker": "npm run dev --workspace @cpns/worker",
+    "build": "npm run build --workspace @cpns/web",
+    "typecheck": "npm run typecheck --workspace @cpns/web"
+  }
+}
