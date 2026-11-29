@@ -31,7 +31,15 @@ async function adminAuth(c: any, next: any) {
   c.set("adminId", user.id); c.set("adminEmail", user.email || "");
   await next();
 }
-app.use("/api/*", cors({ origin: (origin) => { const allowed = ["http://localhost:5173", "https://ruangcpns.pages.dev"]; return origin && allowed.includes(origin) ? origin : "null"; }, allowMethods: ["GET","POST","PUT","PATCH","DELETE","OPTIONS"], allowHeaders: ["Content-Type","Authorization","X-Participant-Token"] }));
+// CORS harus mengizinkan domain Pages yang benar-benar digunakan.
+// Jika origin tidak cocok, jangan mengirim Access-Control-Allow-Origin: null.
+const allowedOrigins = ["https://cpns-tryout.pages.dev", "http://localhost:5173"];
+app.use("/api/*", cors({
+  origin: (origin) => (origin && allowedOrigins.includes(origin) ? origin : undefined),
+  allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+  allowHeaders: ["Content-Type", "Authorization", "apikey", "X-Participant-Token"],
+  maxAge: 86400
+}));
 app.get("/api/v1/health", c => c.json({ ok: true, service: "cpns-tryout-api", env: c.env.APP_ENV }));
 app.get("/api/v1/admin/me", adminAuth, c => c.json({ id: c.get("adminId"), email: c.get("adminEmail"), role: "admin" }));
 async function sha256(value: string) { const bytes = new TextEncoder().encode(value); const digest = await crypto.subtle.digest("SHA-256", bytes); return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2,"0")).join(""); }
