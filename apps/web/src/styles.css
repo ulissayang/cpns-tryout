@@ -54,3 +54,12 @@
   .cat-stats{grid-template-columns:1fr}
   .result-card{flex-wrap:wrap;gap:12px}
 }
+
+.compare-panel{background:white;border:1px solid #e4ecef;border-radius:13px;padding:18px;margin:18px 0}
+.compare-panel h2{margin-top:0}
+.compare-row{margin:14px 0}
+.compare-head{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap}
+.compare-bar{position:relative;height:12px;background:#e8eff2;border-radius:99px;margin:6px 0;overflow:visible}
+.compare-fill{height:100%;background:#187b70;border-radius:99px;min-width:0;transition:width .4s ease}
+.compare-tick{position:absolute;top:-3px;width:3px;height:18px;background:#b3543f;border-radius:2px;transform:translateX(-50%)}
+.compare-insight{background:#f2f7f5;border-radius:10px;padding:10px 12px}
