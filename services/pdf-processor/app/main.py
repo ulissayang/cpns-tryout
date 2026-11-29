@@ -1,302 +1,150 @@
-import io
-import os
-import re
-import shutil
-from datetime import datetime, timezone
-from typing import Any
-
-import boto3
-import fitz  # PyMuPDF
-import pytesseract
-from dotenv import load_dotenv
-from fastapi import BackgroundTasks, FastAPI, Header, HTTPException
-from PIL import Image
+from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel
-from supabase import Client, create_client
+from typing import Optional
+import os, re, io, uuid, hashlib
+from datetime import datetime, timezone
+import fitz
+import pytesseract
+from PIL import Image
+import boto3
+import httpx
 
-load_dotenv()
-
-app = FastAPI(title="CPNS PDF Processor", version="1.0.2")
-
-PROCESSOR_SECRET = os.getenv("PDF_PROCESSOR_SECRET", "")
-SUPABASE_URL = os.getenv("SUPABASE_URL", "")
-SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
-R2_ENDPOINT = os.getenv("R2_ENDPOINT_URL", "")
-R2_ACCESS_KEY = os.getenv("R2_ACCESS_KEY_ID", "")
-R2_SECRET_KEY = os.getenv("R2_SECRET_ACCESS_KEY", "")
-R2_BUCKET = os.getenv("R2_BUCKET_NAME", "cpns-tryout-storage")
-
-if os.name == "nt" and not shutil.which("tesseract"):
-    default_tesseract = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
-    if os.path.exists(default_tesseract):
-        pytesseract.pytesseract.tesseract_cmd = default_tesseract
-
+app = FastAPI(title="ruangCPNS PDF Processor", version="1.0.0")
+SECRET = os.getenv("PDF_PROCESSOR_SECRET", "")
+SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
+SUPABASE_KEY = os.getenv("SUPABASE_SECRET_KEY", "")
+R2_ACCOUNT_ID = os.getenv("R2_ACCOUNT_ID", "")
+R2_ACCESS_KEY_ID = os.getenv("R2_ACCESS_KEY_ID", "")
+R2_SECRET_ACCESS_KEY = os.getenv("R2_SECRET_ACCESS_KEY", "")
+R2_BUCKET = os.getenv("R2_BUCKET", "cpns-tryout-storage")
+R2_ENDPOINT = f"https://{R2_ACCOUNT_ID}.r2.cloudflarestorage.com" if R2_ACCOUNT_ID else ""
 
 class ProcessJob(BaseModel):
     job_id: str
     pdf_source_id: str
     r2_key: str
 
-
-def get_supabase() -> Client:
-    return create_client(SUPABASE_URL, SUPABASE_KEY)
-
-
-def get_r2_client():
-    return boto3.client(
-        "s3",
-        endpoint_url=R2_ENDPOINT,
-        aws_access_key_id=R2_ACCESS_KEY,
-        aws_secret_access_key=R2_SECRET_KEY,
-        region_name="auto",
-    )
-
-
-def update_job(sb: Client, job_id: str, **fields: Any):
-    sb.table("pdf_processing_jobs").update(fields).eq("id", job_id).execute()
-
-
-def detect_category(r2_key: str, text_block: str, question_number: int = 0) -> str:
-    upper_text = text_block.upper()
-    for cat in ("TWK", "TIU", "TKP"):
-        if f"[{cat}]" in upper_text or f"({cat})" in upper_text or f"SUBTES {cat}" in upper_text:
-            return cat
-    for cat in ("TWK", "TIU", "TKP"):
-        if f"/{cat.lower()}/" in r2_key.lower():
-            return cat
-    if "/all/" in r2_key.lower() and question_number > 0:
-        if question_number <= 30:
-            return "TWK"
-        elif question_number <= 65:
-            return "TIU"
-        else:
-            return "TKP"
-    return "TWK"
-
-
-def parse_questions_from_text(full_text: str, default_category: str) -> list[dict[str, Any]]:
-    cleaned = re.sub(r"\r\n?", "\n", full_text)
-    # Hapus penanda halaman internal agar tidak ikut masuk ke teks pembahasan soal terakhir di halaman tersebut
-    cleaned = re.sub(r"\n?--- PAGE \d+ ---\n?", "\n", cleaned)
-    blocks = re.split(r"\n(?=\s*\d{1,3}[\.\)]\s+)", cleaned)
-
-    parsed: list[dict[str, Any]] = []
-    for block in blocks:
-        block = block.strip()
-        num_match = re.match(r"^(\d{1,3})[\.\)]\s+(.*)", block, re.DOTALL)
-        if not num_match:
-            continue
-
-        q_num = int(num_match.group(1))
-        body = num_match.group(2).strip()
-
-        explanation = None
-        correct_label = None
-
-        # 1. Pisahkan Pembahasan terlebih dahulu (mendukung awal baris maupun inline setelah kunci jawaban)
-        exp_split = re.split(r"(?:\n\s*|\s+)(?:Pembahasan|PEMBAHASAN)\s*[:\-]\s*", body, maxsplit=1)
-        if len(exp_split) == 2:
-            body = exp_split[0].strip()
-            explanation = exp_split[1].strip()
-
-        # 2. Ekstrak kunci jawaban (mendukung pola 'Jawaban: A', 'Kunci Jawaban: B', dll.)
-        ans_pattern = r"(?:Jawaban|Kunci(?:\s+Jawaban)?|JAWABAN)\s*[:\-]?\s*\(?([A-Ea-e])\)?"
-        ans_match = re.search(ans_pattern, body)
-        if ans_match:
-            correct_label = ans_match.group(1).upper()
-            body = body[: ans_match.start()].strip()
-        elif explanation:
-            ans_in_exp = re.search(ans_pattern, explanation)
-            if ans_in_exp:
-                correct_label = ans_in_exp.group(1).upper()
-                # Bersihkan label 'Jawaban: X' jika berada tepat di baris pertama pembahasan
-                explanation = re.sub(r"^" + ans_pattern + r"\s*[\.\-]?\s*", "", explanation).strip()
-
-        # 3. Pisahkan teks pertanyaan dengan opsi A - E
-        option_splits = re.split(r"\n\s*([A-Ea-e])[\.\)]\s+", body)
-        if len(option_splits) < 5:
-            continue
-
-        question_text = option_splits[0].strip()
-        options: list[dict[str, Any]] = []
-
-        for idx in range(1, len(option_splits) - 1, 2):
-            label = option_splits[idx].upper()
-            opt_text = option_splits[idx + 1].strip()
-            score = None
-            score_match = re.search(r"(?:\(Skor\s*[:=]?\s*([1-5])\)|\[([1-5])\])\s*$", opt_text, re.IGNORECASE)
-            if score_match:
-                score = int(score_match.group(1) or score_match.group(2))
-                opt_text = opt_text[: score_match.start()].strip()
-
-            options.append(
-                {
-                    "option_label": label,
-                    "option_text": opt_text,
-                    "score": score,
-                    "sort_order": len(options),
-                }
-            )
-
-        if question_text and len(options) >= 2:
-            category = detect_category(default_category, question_text, q_num)
-            if category == "TKP" and all(o["score"] is None for o in options):
-                for i, opt in enumerate(options):
-                    opt["score"] = max(1, 5 - i)
-
-            parsed.append(
-                {
-                    "category": category,
-                    "question_text": question_text,
-                    "explanation": explanation,
-                    "correct_option_label": correct_label if category != "TKP" else None,
-                    "options": options,
-                }
-            )
-
-    return parsed
-
-
-def run_pdf_pipeline(payload: ProcessJob):
-    sb = get_supabase()
-    r2 = get_r2_client()
-    now_iso = datetime.now(timezone.utc).isoformat()
-
-    try:
-        update_job(sb, payload.job_id, status="processing", progress=10, started_at=now_iso)
-
-        obj = r2.get_object(Bucket=R2_BUCKET, Key=payload.r2_key)
-        pdf_bytes = obj["Body"].read()
-        update_job(sb, payload.job_id, progress=25)
-
-        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
-        total_pages = max(1, len(doc))
-        extracted_pages: list[str] = []
-        extracted_images: list[dict[str, Any]] = []
-
-        for page_index in range(len(doc)):
-            page = doc[page_index]
-            page_num = page_index + 1
-            text = page.get_text("text").strip()
-
-            if len(text) < 40:
-                pix = page.get_pixmap(dpi=250)
-                img = Image.open(io.BytesIO(pix.tobytes("png")))
-                text = pytesseract.image_to_string(img, lang="ind+eng").strip()
-
-            extracted_pages.append(f"\n--- PAGE {page_num} ---\n{text}")
-
-            for img_idx, img_info in enumerate(page.get_images(full=True)):
-                xref = img_info[0]
-                base_img = doc.extract_image(xref)
-                img_bytes = base_img["image"]
-                ext = base_img.get("ext", "png")
-                if len(img_bytes) < 4096:
-                    continue
-
-                media_key = f"question-media/figural/{payload.pdf_source_id}/p{page_num}_img{img_idx + 1}.{ext}"
-                r2.put_object(
-                    Bucket=R2_BUCKET,
-                    Key=media_key,
-                    Body=img_bytes,
-                    ContentType=f"image/{ext}",
-                )
-                extracted_images.append(
-                    {
-                        "r2_key": media_key,
-                        "source_page": page_num,
-                        "sort_order": img_idx,
-                    }
-                )
-
-            progress_val = 25 + int(((page_index + 1) / total_pages) * 45)
-            update_job(sb, payload.job_id, progress=progress_val)
-
-        full_text = "\n".join(extracted_pages)
-        questions = parse_questions_from_text(full_text, payload.r2_key)
-        update_job(sb, payload.job_id, progress=80)
-
-        first_question_id: str | None = None
-        for idx, q in enumerate(questions):
-            q_res = (
-                sb.table("questions")
-                .insert(
-                    {
-                        "category": q["category"],
-                        "question_text": q["question_text"],
-                        "explanation": q["explanation"],
-                        "correct_option_label": q["correct_option_label"],
-                        "status": "review",
-                        "source_pdf_id": payload.pdf_source_id,
-                        "confidence": 0.85,
-                    }
-                )
-                .execute()
-            )
-            if not q_res.data:
-                continue
-
-            question_id = q_res.data[0]["id"]
-            if idx == 0:
-                first_question_id = question_id
-
-            option_rows = [
-                {
-                    "question_id": question_id,
-                    "option_label": opt["option_label"],
-                    "option_text": opt["option_text"],
-                    "score": opt["score"],
-                    "sort_order": opt["sort_order"],
-                }
-                for opt in q["options"]
-            ]
-            if option_rows:
-                sb.table("question_options").insert(option_rows).execute()
-
-        if extracted_images and first_question_id:
-            media_rows = [
-                {
-                    "question_id": first_question_id,
-                    "r2_key": m["r2_key"],
-                    "media_type": "image",
-                    "source_page": m["source_page"],
-                    "sort_order": m["sort_order"],
-                }
-                for m in extracted_images
-            ]
-            sb.table("question_media").insert(media_rows).execute()
-
-        sb.table("pdf_sources").update({"status": "processed"}).eq("id", payload.pdf_source_id).execute()
-        update_job(
-            sb,
-            payload.job_id,
-            status="review",
-            progress=100,
-finished_at=datetime.now(timezone.utc).isoformat(),
-)
-except Exception as exc:
-print("PDF PIPELINE ERROR:", exc)
-update_job(
-sb,
-payload.job_id,
-status="failed",
-error_message=str(exc)[:1000],
-finished_at=datetime.now(timezone.utc).isoformat(),
-)
 @app.get("/health")
 def health():
-return {"ok": True, "service": "cpns-pdf-processor"}
+    return {"ok": True, "service": "ruangcpns-pdf-processor", "configured": bool(SECRET and SUPABASE_URL and SUPABASE_KEY and R2_ENDPOINT)}
+
+def sb_headers(prefer: Optional[str] = None):
+    h = {"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}", "Content-Type": "application/json"}
+    if prefer: h["Prefer"] = prefer
+    return h
+
+def update_job(job_id: str, **fields):
+    with httpx.Client(timeout=30) as client:
+        r = client.patch(f"{SUPABASE_URL}/rest/v1/pdf_processing_jobs?id=eq.{job_id}", headers=sb_headers(), json=fields)
+        r.raise_for_status()
+
+def r2_client():
+    if not all([R2_ENDPOINT, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY]):
+        raise RuntimeError("Konfigurasi R2 belum lengkap")
+    return boto3.client("s3", endpoint_url=R2_ENDPOINT, aws_access_key_id=R2_ACCESS_KEY_ID, aws_secret_access_key=R2_SECRET_ACCESS_KEY, region_name="auto")
+
+def extract_page_text(page):
+    text = page.get_text("text") or ""
+    if len(re.sub(r"\s+", "", text)) < 35:
+        pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
+        image = Image.open(io.BytesIO(pix.tobytes("png")))
+        try: ocr = pytesseract.image_to_string(image, lang=os.getenv("OCR_LANG", "ind+eng"))
+        except Exception: ocr = pytesseract.image_to_string(image, lang="eng")
+        if len(ocr.strip()) > len(text.strip()): text = ocr
+    return text
+
+def split_questions(text):
+    # Segmentasi heuristik untuk dokumen bernomor. Hasil tetap draft untuk verifikasi admin.
+    matches = list(re.finditer(r"(?m)^\s*(\d{1,3})[.)]\s+", text))
+    blocks = []
+    if not matches:
+        chunks = [x.strip() for x in re.split(r"\n\s*\n", text) if len(x.strip()) > 80]
+        return chunks[:100]
+    for i, m in enumerate(matches):
+        start = m.start(); end = matches[i+1].start() if i+1 < len(matches) else len(text)
+        block = text[start:end].strip()
+        if len(block) > 25: blocks.append(block)
+    return blocks[:200]
+
+def parse_block(block):
+    lines = [re.sub(r"\s+", " ", x).strip() for x in block.splitlines() if x.strip()]
+    joined = "\n".join(lines)
+    opt_matches = list(re.finditer(r"(?m)^\s*([A-E])[.)]\s*(.+?)\s*$", joined))
+    options, question_text = [], joined
+    if opt_matches:
+        first = opt_matches[0].start(); question_text = joined[:first].strip()
+        for i, m in enumerate(opt_matches):
+            end = opt_matches[i+1].start() if i+1 < len(opt_matches) else len(joined)
+            val = joined[m.end():end].strip()
+            score_match = re.search(r"(?:\(\s*([1-5])\s*\)|skor\s*[:=]?\s*([1-5])\b)", val, re.I)
+            score = int(next(g for g in score_match.groups() if g)) if score_match else None
+            clean_val = re.sub(r"(?:\(\s*[1-5]\s*\)|skor\s*[:=]?\s*[1-5]\b)", "", val, flags=re.I).strip()
+            options.append({"option_label": m.group(1), "option_text": re.sub(r"\s+", " ", clean_val), "score": score})
+    question_text = re.sub(r"^\s*\d{1,3}[.)]\s*", "", question_text).strip()
+    key_match = re.search(r"(?:kunci\s*jawaban|jawaban\s*benar|answer\s*key)\s*[:=]?\s*([A-E])\b", joined, re.I)
+    exp_match = re.search(r"(?:pembahasan|penjelasan)\s*[:.]?\s*(.+)$", joined, re.I | re.S)
+    explanation = exp_match.group(1).strip() if exp_match else None
+    tips_match = re.search(r"(?:tips|trik|strategi)\s*[:.]?\s*(.+)$", joined, re.I | re.S)
+    tips = tips_match.group(1).strip() if tips_match else None
+    if re.search(r"\b(TKP|pelayanan publik|integritas|profesionalisme)\b", joined, re.I): category = "TKP"
+    elif re.search(r"\b(TIU|deret|analogi|silogisme|penalaran|figural|numerik)\b", joined, re.I): category = "TIU"
+    else: category = "TWK"
+    # Bersihkan blok penjelasan dari teks soal jika tertangkap bersama.
+    question_text = re.split(r"(?:pembahasan|penjelasan)\s*[:.]", question_text, flags=re.I)[0].strip()
+    return question_text, category, options, key_match.group(1).upper() if key_match else None, explanation, tips
+
 @app.post("/jobs/process")
-def process_job(
-payload: ProcessJob,
-background_tasks: BackgroundTasks,
-x_processor_secret: str | None = Header(default=None),
-):
-if not PROCESSOR_SECRET or x_processor_secret != PROCESSOR_SECRET:
-raise HTTPException(status_code=401, detail="Unauthorized")
-background_tasks.add_task(run_pdf_pipeline, payload)
-return {
-"ok": True,
-"message": "Processing job started in background",
-"job_id": payload.job_id,
-}
+def process_job(payload: ProcessJob, x_processor_secret: str | None = Header(default=None)):
+    if not SECRET or x_processor_secret != SECRET: raise HTTPException(status_code=401, detail="Unauthorized")
+    if not all([SUPABASE_URL, SUPABASE_KEY]): raise HTTPException(status_code=503, detail="Supabase processor credentials not configured")
+    try:
+        update_job(payload.job_id, status="processing", progress=5, started_at=datetime.now(timezone.utc).isoformat())
+        s3 = r2_client()
+        obj = s3.get_object(Bucket=R2_BUCKET, Key=payload.r2_key)
+        raw = obj["Body"].read()
+        doc = fitz.open(stream=raw, filetype="pdf")
+        questions_created = 0; media_created = 0; pages_processed = 0
+        with httpx.Client(timeout=60) as client:
+            for page_index, page in enumerate(doc):
+                text = extract_page_text(page); pages_processed += 1
+                blocks = split_questions(text)
+                # Extract embedded raster images from this page and store in private R2.
+                media_keys = []
+                for img in page.get_images(full=True):
+                    try:
+                        extracted = doc.extract_image(img[0]); ext = extracted.get("ext", "png"); data = extracted["image"]
+                        key = f"question-media/{payload.pdf_source_id}/page-{page_index+1}/{uuid.uuid4().hex}.{ext}"
+                        s3.put_object(Bucket=R2_BUCKET, Key=key, Body=data, ContentType=f"image/{ext if ext != 'jpg' else 'jpeg'}")
+                        media_keys.append(key)
+                    except Exception: continue
+                # Diagram/figural PDF elements may be vector drawings rather than embedded raster images.
+                # Save a page preview as review evidence when the page contains vector graphics or scan-like text.
+                if page.get_drawings() or len(text.strip()) < 100:
+                    try:
+                        pix = page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False)
+                        key = f"question-media/{payload.pdf_source_id}/page-{page_index+1}/page-preview.png"
+                        s3.put_object(Bucket=R2_BUCKET, Key=key, Body=pix.tobytes("png"), ContentType="image/png")
+                        if key not in media_keys: media_keys.append(key)
+                    except Exception: pass
+                for block in blocks:
+                    qtext, category, options, answer, explanation, tips = parse_block(block)
+                    if len(qtext) < 12: continue
+                    qdata = {"category": category, "question_text": qtext[:12000], "source_pdf_id": payload.pdf_source_id, "source_page": page_index+1, "status": "review", "confidence": 0.55 if options else 0.3, "correct_option_label": answer, "explanation": explanation, "tips": tips}
+                    qr = client.post(f"{SUPABASE_URL}/rest/v1/questions", headers=sb_headers("return=representation"), json=qdata); qr.raise_for_status()
+                    qid = qr.json()[0]["id"]
+                    if options:
+                        for opt in options:
+                            opt["question_id"] = qid
+                            if category != "TKP": opt["score"] = None
+                        orr = client.post(f"{SUPABASE_URL}/rest/v1/question_options", headers=sb_headers(), json=options); orr.raise_for_status()
+                    for media_key in media_keys:
+                        mr = client.post(f"{SUPABASE_URL}/rest/v1/question_media", headers=sb_headers(), json={"question_id": qid, "r2_key": media_key, "media_type": "image", "alt_text": f"Gambar sumber halaman {page_index+1}", "source_page": page_index+1})
+                        if mr.is_success: media_created += 1
+                    questions_created += 1
+                update_job(payload.job_id, progress=min(95, int(5 + 90*(page_index+1)/max(1,len(doc)))))
+        update_job(payload.job_id, status="review", progress=100, finished_at=datetime.now(timezone.utc).isoformat())
+        return {"accepted": True, "job_id": payload.job_id, "status": "review", "pages": pages_processed, "questions_created": questions_created, "media_links_created": media_created, "message": "Ekstraksi selesai. Semua soal masuk status review dan wajib diperiksa admin."}
+    except Exception as exc:
+        try: update_job(payload.job_id, status="failed", error_message=str(exc)[:1000], finished_at=datetime.now(timezone.utc).isoformat())
+        except Exception: pass
+        raise HTTPException(status_code=500, detail=f"PDF processing failed: {type(exc).__name__}")

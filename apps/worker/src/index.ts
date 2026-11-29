@@ -8,275 +8,176 @@ type Bindings = {
   SUPABASE_URL: string;
   SUPABASE_SECRET_KEY?: string;
   SUPABASE_SERVICE_ROLE_KEY?: string;
-  PDF_PROCESSOR_SECRET: string;
+  SUPABASE_PUBLISHABLE_KEY?: string;
   PDF_PROCESSOR_URL?: string;
+  PDF_PROCESSOR_SECRET: string;
 };
-
-const app = new Hono<{ Bindings: Bindings }>();
-
-app.use(
-  "/api/*",
-  cors({
-   origin: ["http://localhost:5173", "https://cpns-tryout.pages.dev"],
-    allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowHeaders: ["Content-Type", "Authorization", "X-Participant-Token"],
-  })
-);
-
-function getSupabaseKey(env: Bindings) {
-  return env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || "";
-}
-
-async function verifyAdmin(c: any) {
-  const authHeader = c.req.header("Authorization") || "";
-  const token = authHeader.replace(/^Bearer\s+/i, "").trim();
-  if (!token) return null;
-
-  const sbUrl = c.env.SUPABASE_URL.replace(/\/+$/, "");
-  const sbKey = getSupabaseKey(c.env);
-
-  // 1. Verifikasi JWT user ke Supabase Auth
-  const userRes = await fetch(`${sbUrl}/auth/v1/user`, {
-    headers: {
-      apikey: sbKey,
-      Authorization: `Bearer ${token}`,
-    },
-  });
-  if (!userRes.ok) return null;
+type Variables = { adminId: string; adminEmail: string };
+const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+const jsonHeaders = { "Content-Type": "application/json" };
+function secret(env: Bindings) { return env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || ""; }
+function sbHeaders(env: Bindings) { return { ...jsonHeaders, apikey: secret(env), Authorization: `Bearer ${secret(env)}` }; }
+async function adminAuth(c: any, next: any) {
+  const auth = c.req.header("Authorization") || "";
+  const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+  if (!token) return c.json({ error: { code: "UNAUTHORIZED", message: "Silakan login sebagai admin." } }, 401);
+  const userRes = await fetch(`${c.env.SUPABASE_URL}/auth/v1/user`, { headers: { apikey: c.env.SUPABASE_PUBLISHABLE_KEY || secret(c.env), Authorization: `Bearer ${token}` } });
+  if (!userRes.ok) return c.json({ error: { code: "UNAUTHORIZED", message: "Sesi login tidak valid atau sudah berakhir." } }, 401);
   const user: any = await userRes.json();
-
-  // 2. Pastikan user_id terdaftar di tabel admin_profiles
-  const profileRes = await fetch(
-    `${sbUrl}/rest/v1/admin_profiles?user_id=eq.${user.id}&select=user_id,role`,
-    {
-      headers: {
-        apikey: sbKey,
-        Authorization: `Bearer ${sbKey}`,
-      },
-    }
-  );
-  if (!profileRes.ok) return null;
+  const profileRes = await fetch(`${c.env.SUPABASE_URL}/rest/v1/admin_profiles?user_id=eq.${encodeURIComponent(user.id)}&select=user_id,role,display_name`, { headers: sbHeaders(c.env) });
+  if (!profileRes.ok) return c.json({ error: { code: "AUTH_CHECK_FAILED", message: "Tidak dapat memeriksa hak akses admin." } }, 503);
   const profiles: any[] = await profileRes.json();
-  if (!profiles.length || profiles[0].role !== "admin") return null;
-
-  return user;
+  if (!profiles.length || profiles[0].role !== "admin") return c.json({ error: { code: "FORBIDDEN", message: "Akun ini tidak memiliki hak administrator." } }, 403);
+  c.set("adminId", user.id); c.set("adminEmail", user.email || "");
+  await next();
 }
-
-app.get("/api/v1/health", (c) =>
-  c.json({ ok: true, service: "cpns-tryout-api", env: c.env.APP_ENV })
-);
-
-app.get("/api/v1/exams", (c) =>
-  c.json({
-    data: [
-      { id: "demo-all", title: "Try Out Gabungan", exam_type: "all", is_active: true },
-      { id: "demo-twk", title: "Latihan TWK", exam_type: "TWK", is_active: true },
-      { id: "demo-tiu", title: "Latihan TIU", exam_type: "TIU", is_active: true },
-      { id: "demo-tkp", title: "Latihan TKP", exam_type: "TKP", is_active: true },
-    ],
-  })
-);
-
-// Ambil daftar riwayat upload & status job PDF
-app.get("/api/v1/admin/pdf", async (c) => {
-  const admin = await verifyAdmin(c);
-  if (!admin) {
-    return c.json({ error: { code: "UNAUTHORIZED", message: "Sesi admin tidak valid." } }, 401);
+app.use("/api/*", cors({ origin: (origin) => { const allowed = ["http://localhost:5173", "https://ruangcpns.pages.dev"]; return origin && allowed.includes(origin) ? origin : "null"; }, allowMethods: ["GET","POST","PUT","PATCH","DELETE","OPTIONS"], allowHeaders: ["Content-Type","Authorization","X-Participant-Token"] }));
+app.get("/api/v1/health", c => c.json({ ok: true, service: "cpns-tryout-api", env: c.env.APP_ENV }));
+app.get("/api/v1/admin/me", adminAuth, c => c.json({ id: c.get("adminId"), email: c.get("adminEmail"), role: "admin" }));
+async function sha256(value: string) { const bytes = new TextEncoder().encode(value); const digest = await crypto.subtle.digest("SHA-256", bytes); return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2,"0")).join(""); }
+function randomToken() { const bytes = crypto.getRandomValues(new Uint8Array(32)); return btoa(String.fromCharCode(...bytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/g,""); }
+function shuffle<T>(items: T[]): T[] { const a = [...items]; for(let i=a.length-1;i>0;i--){const j=crypto.getRandomValues(new Uint32Array(1))[0]%(i+1);[a[i],a[j]]=[a[j],a[i]];} return a; }
+async function participantSession(c: any, sessionId: string) {
+  const token = c.req.header("X-Participant-Token") || ""; if(!token) return null;
+  const hash = await sha256(token);
+  const r = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions?id=eq.${encodeURIComponent(sessionId)}&recovery_token_hash=eq.${hash}&select=*`, {headers:sbHeaders(c.env)});
+  if(!r.ok) return null; const rows:any[] = await r.json(); return rows[0] || null;
+}
+app.post("/api/v1/sessions", async c => {
+  const body:any = await c.req.json().catch(()=>null);
+  const name = String(body?.participant_name||"").trim(); const category = body?.exam_type || "all"; const mode = body?.mode;
+  const count = Number(body?.question_count || 30);
+  if(name.length<2 || name.length>100 || !["all","TWK","TIU","TKP"].includes(category) || !["practice","simulation"].includes(mode) || !Number.isInteger(count) || count<1 || count>110) return c.json({error:{code:"INVALID_INPUT",message:"Nama, kategori, mode, atau jumlah soal tidak valid."}},400);
+  const filter = category === "all" ? "" : `&category=eq.${category}`;
+  const qr = await fetch(`${c.env.SUPABASE_URL}/rest/v1/questions?status=eq.published${filter}&select=id,category,topic,question_text,explanation,tips,correct_option_label,question_options(option_label,option_text,score)&limit=1000`, {headers:sbHeaders(c.env)});
+  const available:any[] = await qr.json(); if(!qr.ok) return c.json({error:{message:"Tidak dapat mengambil bank soal."}},500);
+  const selected = shuffle(available).slice(0,count);
+  if(selected.length<count) return c.json({error:{code:"NOT_ENOUGH_QUESTIONS",message:`Soal terbit tersedia ${selected.length}, sedangkan ${count} dibutuhkan.`}},409);
+  const participantRes = await fetch(`${c.env.SUPABASE_URL}/rest/v1/participants`,{method:"POST",headers:{...sbHeaders(c.env),Prefer:"return=representation"},body:JSON.stringify({display_name:name})});
+  const participants:any[] = await participantRes.json(); if(!participantRes.ok) return c.json({error:{message:"Gagal membuat peserta."}},500);
+  const participant = participants[0]; const recoveryToken = randomToken(); const tokenHash = await sha256(recoveryToken);
+  const duration = mode === "simulation" ? Math.ceil(count * (100*60/110)) : 0;
+  const expires = mode === "simulation" ? new Date(Date.now()+duration*1000).toISOString() : null;
+  const sessionRes = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions`,{method:"POST",headers:{...sbHeaders(c.env),Prefer:"return=representation"},body:JSON.stringify({participant_id:participant.id,mode,status:"in_progress",duration_seconds:duration,expires_at:expires,recovery_token_hash:tokenHash})});
+  const sessions:any[] = await sessionRes.json(); if(!sessionRes.ok) return c.json({error:{message:"Gagal membuat sesi ujian."}},500);
+  const session = sessions[0]; const rows = selected.map((q:any,i:number)=>({session_id:session.id,question_id:q.id,sequence_no:i+1,question_snapshot_json:{id:q.id,category:q.category,topic:q.topic,question_text:q.question_text,explanation:q.explanation,tips:q.tips,correct_option_label:q.correct_option_label,options:shuffle(q.question_options||[])},option_order_json:[]}));
+  const insert = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_session_questions`,{method:"POST",headers:sbHeaders(c.env),body:JSON.stringify(rows)});
+  if(!insert.ok) return c.json({error:{message:"Sesi dibuat tetapi snapshot soal gagal disimpan. Hubungi administrator."}},500);
+  const questions = rows.map((r:any)=>({id:r.question_id,category:r.question_snapshot_json.category,topic:r.question_snapshot_json.topic,text:r.question_snapshot_json.question_text,options:r.question_snapshot_json.options.map((o:any)=>({label:o.option_label,text:o.option_text}))}));
+  return c.json({data:{id:session.id,name,mode,category,question_count:count,expires_at:expires,duration_seconds:duration,recovery_token:recoveryToken,questions}},201);
+});
+app.post("/api/v1/sessions/recover", async c=>{
+  const body:any=await c.req.json().catch(()=>null);const name=String(body?.participant_name||"").trim();const token=String(body?.recovery_token||"").trim();if(name.length<2||token.length<20)return c.json({error:{message:"Nama dan token pemulihan wajib diisi."}},400);
+  const hash=await sha256(token);const r=await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions?recovery_token_hash=eq.${hash}&select=id,participant_id,mode,status,expires_at,duration_seconds,started_at`,{headers:sbHeaders(c.env)});const rows:any[]=await r.json();if(!r.ok||!rows.length)return c.json({error:{message:"Sesi tidak ditemukan. Periksa nama dan token."}},404);
+  const session=rows[0];const pr=await fetch(`${c.env.SUPABASE_URL}/rest/v1/participants?id=eq.${session.participant_id}&select=display_name`,{headers:sbHeaders(c.env)});const people:any[]=await pr.json();if(!people.length||people[0].display_name.trim().toLowerCase()!==name.toLowerCase())return c.json({error:{message:"Nama dan token tidak cocok."}},404);
+  return c.json({data:{id:session.id,name:people[0].display_name,mode:session.mode,status:session.status,expires_at:session.expires_at,duration_seconds:session.duration_seconds,recovery_token:token}});
+});
+app.get("/api/v1/sessions/:id", async c => {
+  const session = await participantSession(c,c.req.param("id")); if(!session) return c.json({error:{message:"Sesi tidak ditemukan atau token pemulihan salah."}},401);
+  const q = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_session_questions?session_id=eq.${session.id}&select=sequence_no,question_snapshot_json&order=sequence_no.asc`,{headers:sbHeaders(c.env)});
+  const a = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_answers?session_id=eq.${session.id}&select=question_id,selected_option_label`,{headers:sbHeaders(c.env)});
+  const qs:any[] = await q.json(); const answers:any[] = await a.json();
+  return c.json({data:{id:session.id,status:session.status,mode:session.mode,expires_at:session.expires_at,duration_seconds:session.duration_seconds,questions:qs.map((r:any)=>{const x=r.question_snapshot_json;return {id:x.id,category:x.category,topic:x.topic,text:x.question_text,options:(x.options||[]).map((o:any)=>({label:o.option_label,text:o.option_text}))}}),answers}});
+});
+app.put("/api/v1/sessions/:id/answers", async c => {
+  const session = await participantSession(c,c.req.param("id")); if(!session) return c.json({error:{message:"Token peserta tidak valid."}},401);
+  if(session.status!=="in_progress") return c.json({error:{message:"Sesi sudah ditutup."}},409);
+  if(session.mode==="simulation" && new Date(session.expires_at).getTime()<=Date.now()) return c.json({error:{message:"Waktu ujian sudah habis."}},410);
+  const body:any=await c.req.json().catch(()=>null); if(!body?.question_id || !["A","B","C","D","E"].includes(body.selected_option_label)) return c.json({error:{message:"Jawaban tidak valid."}},400);
+  const check=await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_session_questions?session_id=eq.${session.id}&question_id=eq.${encodeURIComponent(body.question_id)}&select=question_id`,{headers:sbHeaders(c.env)}); const allowed:any[]=await check.json(); if(!allowed.length)return c.json({error:{message:"Soal bukan bagian dari sesi ini."}},403);
+  const r=await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_answers?on_conflict=session_id,question_id`,{method:"POST",headers:{...sbHeaders(c.env),Prefer:"resolution=merge-duplicates,return=representation"},body:JSON.stringify({session_id:session.id,question_id:body.question_id,selected_option_label:body.selected_option_label,answered_at:new Date().toISOString(),revision:1})});
+  const data=await r.json(); return c.json({data},r.status as any);
+});
+app.post("/api/v1/sessions/:id/submit", async c => {
+  const session=await participantSession(c,c.req.param("id")); if(!session)return c.json({error:{message:"Token peserta tidak valid."}},401);
+  if(session.status!=="in_progress"){const rr=await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_results?session_id=eq.${session.id}&select=*`,{headers:sbHeaders(c.env)});return c.json({data:(await rr.json())[0]||null});}
+  const qr=await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_session_questions?session_id=eq.${session.id}&select=question_id,question_snapshot_json`,{headers:sbHeaders(c.env)}); const questions:any[]=await qr.json();
+  const ar=await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_answers?session_id=eq.${session.id}&select=question_id,selected_option_label`,{headers:sbHeaders(c.env)}); const answers:any[]=await ar.json(); const answerMap=new Map(answers.map(a=>[a.question_id,a.selected_option_label]));
+  let total=0,correct=0,wrong=0,unanswered=0;const cats:any={TWK:0,TIU:0,TKP:0};const detail:any[]=[];
+  for(const row of questions){const q=row.question_snapshot_json;const selected=answerMap.get(row.question_id);const option=(q.options||[]).find((o:any)=>o.option_label===selected);let score=0;if(!selected)unanswered++;else if(q.category==="TKP"){score=Number(option?.score||0);}else if(selected===q.correct_option_label){score=5;correct++;}else wrong++;total+=score;cats[q.category]=(cats[q.category]||0)+score;detail.push({question_id:row.question_id,question_text:q.question_text,options:q.options,selected_option_label:selected||null,correct_option_label:q.correct_option_label,score,explanation:q.explanation,tips:q.tips,category:q.category});}
+  const duration=Math.max(0,Math.floor((Date.now()-new Date(session.started_at).getTime())/1000));
+  const result={total_score:total,category_scores_json:cats,correct_count:correct,wrong_count:wrong,unanswered_count:unanswered,duration_seconds:duration,result_json:{details:detail}};
+  const rr=await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_results`,{method:"POST",headers:{...sbHeaders(c.env),Prefer:"return=representation"},body:JSON.stringify({session_id:session.id,...result})});const results:any[]=await rr.json();if(!rr.ok)return c.json({error:{message:"Gagal menyimpan hasil ujian."}},500);
+  await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions?id=eq.${session.id}`,{method:"PATCH",headers:sbHeaders(c.env),body:JSON.stringify({status:"submitted",submitted_at:new Date().toISOString()})});
+  return c.json({data:results[0]});
+});
+app.get("/api/v1/sessions/:id/result", async c=>{const session=await participantSession(c,c.req.param("id"));if(!session)return c.json({error:{message:"Token peserta tidak valid."}},401);if(session.status!=="submitted"&&session.status!=="expired")return c.json({error:{message:"Ujian belum selesai."}},409);const r=await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_results?session_id=eq.${session.id}&select=*`,{headers:sbHeaders(c.env)});const rows:any[]=await r.json();return c.json({data:rows[0]||null});});
+app.get("/api/v1/admin/questions", adminAuth, async c => {
+  const r = await fetch(`${c.env.SUPABASE_URL}/rest/v1/questions?select=*,question_options(*)&order=created_at.desc&limit=200`, { headers: sbHeaders(c.env) });
+  return c.json({ data: await r.json() }, r.status as any);
+});
+app.post("/api/v1/admin/questions", adminAuth, async c => {
+  const body: any = await c.req.json().catch(() => null);
+  if (!body?.category || !body?.question_text) return c.json({ error: { message: "Kategori dan teks soal wajib diisi." } }, 400);
+  const headers = { ...sbHeaders(c.env), Prefer: "return=representation" };
+  const r = await fetch(`${c.env.SUPABASE_URL}/rest/v1/questions`, { method: "POST", headers, body: JSON.stringify({ category: body.category, topic: body.topic || null, question_text: body.question_text, explanation: body.explanation || null, tips: body.tips || null, correct_option_label: body.correct_option_label || null, status: "draft" }) });
+  const rows: any = await r.json(); if (!r.ok) return c.json({ error: rows }, r.status as any);
+  const question = rows[0];
+  if (Array.isArray(body.options) && body.options.length) {
+    const opts = body.options.map((o: any, i: number) => ({ question_id: question.id, option_label: o.option_label || String.fromCharCode(65+i), option_text: o.option_text || "", score: o.score ?? null, sort_order: i }));
+    const or = await fetch(`${c.env.SUPABASE_URL}/rest/v1/question_options`, { method: "POST", headers: sbHeaders(c.env), body: JSON.stringify(opts) });
+    if (!or.ok) return c.json({ error: await or.json(), question }, 500);
   }
-
-  const sbUrl = c.env.SUPABASE_URL.replace(/\/+$/, "");
-  const sbKey = getSupabaseKey(c.env);
-
-  const res = await fetch(
-    `${sbUrl}/rest/v1/pdf_sources?select=id,original_filename,r2_key,file_size,status,created_at,pdf_processing_jobs(id,status,progress,error_message)&order=created_at.desc&limit=20`,
-    {
-      headers: {
-        apikey: sbKey,
-        Authorization: `Bearer ${sbKey}`,
-      },
+  return c.json({ data: question }, 201);
+});
+app.patch("/api/v1/admin/questions/:id/publish", adminAuth, async c => {
+  const id = c.req.param("id");
+  const check = await fetch(`${c.env.SUPABASE_URL}/rest/v1/questions?id=eq.${encodeURIComponent(id)}&select=id,category,question_text,correct_option_label`, { headers: sbHeaders(c.env) });
+  const rows: any[] = await check.json();
+  if (!check.ok || !rows.length) return c.json({ error: { message: "Soal tidak ditemukan." } }, 404);
+  const q = rows[0];
+  if (!q.question_text?.trim()) return c.json({ error: { message: "Teks soal wajib diisi." } }, 400);
+  const optsRes = await fetch(`${c.env.SUPABASE_URL}/rest/v1/question_options?question_id=eq.${encodeURIComponent(id)}&select=option_label,score`, { headers: sbHeaders(c.env) });
+  const opts: any[] = await optsRes.json();
+  if (opts.length < 2) return c.json({ error: { message: "Minimal dua pilihan jawaban harus tersedia." } }, 400);
+  if (q.category !== "TKP") {
+    if (!q.correct_option_label) return c.json({ error: { message: "Kunci jawaban wajib diisi sebelum menerbitkan soal." } }, 400);
+    if (!opts.some(o => o.option_label === q.correct_option_label)) return c.json({ error: { message: "Kunci jawaban tidak cocok dengan pilihan yang tersedia." } }, 400);
+  } else if (opts.some(o => !Number.isInteger(o.score) || o.score < 1 || o.score > 5)) {
+    return c.json({ error: { message: "Setiap pilihan TKP wajib memiliki skor 1 sampai 5." } }, 400);
+  }
+  const r = await fetch(`${c.env.SUPABASE_URL}/rest/v1/questions?id=eq.${encodeURIComponent(id)}`, { method: "PATCH", headers: { ...sbHeaders(c.env), Prefer: "return=representation" }, body: JSON.stringify({ status: "published", updated_at: new Date().toISOString() }) });
+  const data = await r.json(); return c.json({ data }, r.status as any);
+});
+app.post("/api/v1/admin/pdf", adminAuth, async c => {
+  const form = await c.req.formData(); const file = form.get("file");
+  if (!(file instanceof File) || file.type !== "application/pdf" || !file.size) return c.json({ error: { message: "Pilih file PDF yang valid." } }, 400);
+  if (file.size > 50 * 1024 * 1024) return c.json({ error: { message: "Ukuran PDF maksimal 50 MB." } }, 413);
+  const id = crypto.randomUUID(); const safe = file.name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(-100); const key = `pdf-sources/${id}/${safe}`;
+  await c.env.PDF_BUCKET.put(key, file.stream(), { httpMetadata: { contentType: "application/pdf" }, customMetadata: { uploadedBy: c.get("adminId") } });
+  const headers = { ...sbHeaders(c.env), Prefer: "return=representation" };
+  const sourceRes = await fetch(`${c.env.SUPABASE_URL}/rest/v1/pdf_sources`, { method: "POST", headers, body: JSON.stringify({ original_filename: file.name, r2_key: key, file_size: file.size, status: "uploaded", uploaded_by: c.get("adminId") }) });
+  const sources: any = await sourceRes.json();
+  if (!sourceRes.ok) { await c.env.PDF_BUCKET.delete(key); return c.json({ error: sources }, 500); }
+  const source = sources[0];
+  const jobRes = await fetch(`${c.env.SUPABASE_URL}/rest/v1/pdf_processing_jobs`, { method: "POST", headers, body: JSON.stringify({ pdf_source_id: source.id, status: "queued", progress: 0 }) });
+  const jobs: any = await jobRes.json();
+  if (!jobRes.ok) return c.json({ error: jobs }, 500);
+  await c.env.PDF_QUEUE.send({ job_id: jobs[0].id, pdf_source_id: source.id, r2_key: key });
+  return c.json({ data: { source, job: jobs[0] } }, 202);
+});
+app.get("/api/v1/admin/pdf/jobs", adminAuth, async c => {
+  const r = await fetch(`${c.env.SUPABASE_URL}/rest/v1/pdf_processing_jobs?select=*,pdf_sources(original_filename)&order=created_at.desc&limit=50`, { headers: sbHeaders(c.env) });
+  return c.json({ data: await r.json() }, r.status as any);
+});
+app.get("/api/v1/admin/pdf/jobs/:id/questions", adminAuth, async c => {
+  const id = c.req.param("id");
+  const r = await fetch(`${c.env.SUPABASE_URL}/rest/v1/questions?source_pdf_id=eq.${encodeURIComponent(id)}&select=*,question_options(*),question_media(*)&order=source_page.asc`, { headers: sbHeaders(c.env) });
+  return c.json({ data: await r.json() }, r.status as any);
+});
+app.notFound(c => c.json({ error: { code: "NOT_FOUND", message: "Endpoint tidak ditemukan." } }, 404));
+app.onError((err, c) => { console.error("worker_error", err.message); return c.json({ error: { code: "INTERNAL_ERROR", message: "Terjadi kesalahan pada server." } }, 500); });
+export default {
+  fetch: app.fetch,
+  async queue(batch: MessageBatch<any>, env: Bindings) {
+    for (const message of batch.messages) {
+      const job = message.body;
+      try {
+        if (!env.PDF_PROCESSOR_URL) throw new Error("PDF_PROCESSOR_URL belum dikonfigurasi");
+        const response = await fetch(`${env.PDF_PROCESSOR_URL.replace(/\/$/, "")}/jobs/process`, { method: "POST", headers: { ...jsonHeaders, "X-Processor-Secret": env.PDF_PROCESSOR_SECRET }, body: JSON.stringify(job) });
+        if (!response.ok) throw new Error(`PDF processor returned ${response.status}`);
+        message.ack();
+      } catch (e) { console.error("pdf_job_dispatch_failed", job?.job_id, e instanceof Error ? e.message : "unknown"); message.retry(); }
     }
-  );
-  const data = res.ok ? await res.json() : [];
-  return c.json({ data });
-});
-
-// Upload PDF ke R2, simpan metadata ke Supabase, dan jalankan PDF Processor
-app.post("/api/v1/admin/pdf", async (c) => {
-  const admin = await verifyAdmin(c);
-  if (!admin) {
-    return c.json({ error: { code: "UNAUTHORIZED", message: "Sesi admin tidak valid." } }, 401);
   }
-
-  const formData = await c.req.formData().catch(() => null);
-  const file = formData?.get("file") as File | null;
-  const category = String(formData?.get("category") || "general").toLowerCase();
-
-  if (!file || typeof file === "string") {
-    return c.json({ error: { code: "INVALID_FILE", message: "File PDF wajib dipilih." } }, 400);
-  }
-  if (file.type !== "application/pdf" && !file.name.toLowerCase().endsWith(".pdf")) {
-    return c.json({ error: { code: "INVALID_TYPE", message: "Hanya file berformat PDF yang diizinkan." } }, 400);
-  }
-
-  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-  const r2Key = `pdf-sources/${category}/${Date.now()}_${safeName}`;
-
-  // 1. Simpan file PDF langsung ke private R2 bucket
-  const arrayBuffer = await file.arrayBuffer();
-  await c.env.PDF_BUCKET.put(r2Key, arrayBuffer, {
-    httpMetadata: { contentType: "application/pdf" },
-  });
-
-  const sbUrl = c.env.SUPABASE_URL.replace(/\/+$/, "");
-  const sbKey = getSupabaseKey(c.env);
-  const sbHeaders = {
-    apikey: sbKey,
-    Authorization: `Bearer ${sbKey}`,
-    "Content-Type": "application/json",
-    Prefer: "return=representation",
-  };
-
-  // 2. Catat di tabel pdf_sources
-  const srcRes = await fetch(`${sbUrl}/rest/v1/pdf_sources`, {
-    method: "POST",
-    headers: sbHeaders,
-    body: JSON.stringify({
-      original_filename: file.name,
-      r2_key: r2Key,
-      file_size: file.size,
-      status: "uploaded",
-      uploaded_by: admin.id,
-    }),
-  });
-  if (!srcRes.ok) {
-    const errText = await srcRes.text();
-    return c.json({ error: { code: "DB_ERROR", message: `Gagal menyimpan pdf_sources: ${errText}` } }, 500);
-  }
-  const [pdfSource]: any = await srcRes.json();
-
-  // 3. Catat di tabel pdf_processing_jobs
-  const jobRes = await fetch(`${sbUrl}/rest/v1/pdf_processing_jobs`, {
-    method: "POST",
-    headers: sbHeaders,
-    body: JSON.stringify({
-      pdf_source_id: pdfSource.id,
-      status: "queued",
-      progress: 0,
-    }),
-  });
-  if (!jobRes.ok) {
-    const errText = await jobRes.text();
-    return c.json({ error: { code: "DB_ERROR", message: `Gagal membuat job: ${errText}` } }, 500);
-  }
-  const [job]: any = await jobRes.json();
-
-  // 4. Panggil PDF Processor (jika PDF_PROCESSOR_URL sudah diset)
-  let processorNote = "Tersimpan di R2 & antrean database.";
-  if (c.env.PDF_PROCESSOR_URL) {
-    const procUrl = c.env.PDF_PROCESSOR_URL.replace(/\/+$/, "");
-    try {
-      const procRes = await fetch(`${procUrl}/jobs/process`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-processor-secret": c.env.PDF_PROCESSOR_SECRET,
-        },
-        body: JSON.stringify({
-          job_id: job.id,
-          pdf_source_id: pdfSource.id,
-          r2_key: r2Key,
-        }),
-      });
-      processorNote = procRes.ok
-        ? "File berhasil dikirim ke PDF Processor untuk ekstraksi OCR!"
-        : `Tersimpan di R2, namun PDF Processor merespons status ${procRes.status}.`;
-    } catch {
-      processorNote = "Tersimpan di R2, namun gagal menghubungi PDF_PROCESSOR_URL (pastikan tunnel menyala).";
-    }
-  }
-
-  return c.json({
-    ok: true,
-    message: processorNote,
-    source: pdfSource,
-    job,
-  });
-});
-
-
-// 1. Ambil daftar soal untuk Admin (status review & published)
-app.get("/api/v1/admin/questions", async (c) => {
-  const admin = await verifyAdmin(c);
-  if (!admin) return c.json({ error: { code: "UNAUTHORIZED", message: "Sesi admin tidak valid." } }, 401);
-
-  const sbUrl = c.env.SUPABASE_URL.replace(/\/+$/, "");
-  const sbKey = getSupabaseKey(c.env);
-  const res = await fetch(
-    `${sbUrl}/rest/v1/questions?select=id,category,topic,question_text,explanation,correct_option_label,status,created_at,question_options(id,option_label,option_text,score,sort_order)&order=created_at.desc&limit=200`,
-    { headers: { apikey: sbKey, Authorization: `Bearer ${sbKey}` } }
-  );
-  const data = res.ok ? await res.json() : [];
-  return c.json({ data });
-});
-
-// 2. Publish soal (atau semua soal status review sekaligus)
-app.post("/api/v1/admin/questions/publish", async (c) => {
-  const admin = await verifyAdmin(c);
-  if (!admin) return c.json({ error: { code: "UNAUTHORIZED", message: "Sesi admin tidak valid." } }, 401);
-
-  const body = await c.req.json().catch(() => ({}));
-  const sbUrl = c.env.SUPABASE_URL.replace(/\/+$/, "");
-  const sbKey = getSupabaseKey(c.env);
-  const filter = body?.id ? `id=eq.${body.id}` : `status=eq.review`;
-
-  const res = await fetch(`${sbUrl}/rest/v1/questions?${filter}`, {
-    method: "PATCH",
-    headers: {
-      apikey: sbKey,
-      Authorization: `Bearer ${sbKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ status: "published" }),
-  });
-  if (!res.ok) return c.json({ error: { code: "DB_ERROR", message: "Gagal memublikasikan soal." } }, 500);
-  return c.json({ ok: true });
-});
-
-// 3. Ambil soal berstatus 'published' untuk Peserta Ujian
-app.get("/api/v1/questions", async (c) => {
-  const category = (c.req.query("category") || "ALL").toUpperCase();
-  const limit = Math.min(110, Math.max(1, Number(c.req.query("limit") || 30)));
-  const sbUrl = c.env.SUPABASE_URL.replace(/\/+$/, "");
-  const sbKey = getSupabaseKey(c.env);
-
-  const catFilter = category !== "ALL" && ["TWK", "TIU", "TKP"].includes(category) ? `&category=eq.${category}` : "";
-  const res = await fetch(
-    `${sbUrl}/rest/v1/questions?select=id,category,topic,question_text,explanation,tips,correct_option_label,question_options(option_label,option_text,score,sort_order)&status=eq.published${catFilter}&order=created_at.asc&limit=${limit}`,
-    { headers: { apikey: sbKey, Authorization: `Bearer ${sbKey}` } }
-  );
-  const rows: any[] = res.ok ? await res.json() : [];
-
-  const formatted = rows.map((q) => ({
-    id: q.id,
-    category: q.category,
-    topic: q.topic || "Umum",
-    text: q.question_text,
-    answer: q.correct_option_label || "",
-    explanation: q.explanation || "Belum ada pembahasan.",
-    trick: q.tips || "Baca pertanyaan dengan teliti sebelum memilih jawaban.",
-    options: (q.question_options || [])
-      .sort((a: any, b: any) => a.sort_order - b.sort_order)
-      .map((o: any) => ({ label: o.option_label, text: o.option_text, score: o.score })),
-  }));
-
-  return c.json({ data: formatted });
-});
-
-
-
-app.notFound((c) => c.json({ error: { code: "NOT_FOUND", message: "Endpoint tidak ditemukan." } }, 404));
-app.onError((err, c) => {
-  return c.json({ error: { code: "INTERNAL_ERROR", message: "Terjadi kesalahan pada server." } }, 500);
-});
-
-export default app;
+};

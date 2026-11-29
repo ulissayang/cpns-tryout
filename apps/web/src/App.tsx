@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link, Navigate, Route, Routes, useNavigate, useParams } from "react-router-dom";
+import { Link, Navigate, Route, Routes, useNavigate, useParams, useLocation } from "react-router-dom";
 import {
   ArrowRight, BookOpen, CheckCircle2, Clock3, FileText, Gauge, GraduationCap,
   LayoutDashboard, LogOut, Menu, ShieldCheck, UploadCloud, Users, X, Target,
@@ -40,247 +40,49 @@ function CategoryCard({tag,title,desc,color,icon}:any) {
 function Feature({icon,title,desc}:any) { return <div className="feature-item"><div>{icon}</div><section><b>{title}</b><p>{desc}</p></section></div>; }
 
 function Start() {
-  const [name,setName]=useState(getSavedName()); const [category,setCategory]=useState("ALL"); const [mode,setMode]=useState("practice"); const [count,setCount]=useState("30"); const nav=useNavigate();
-  function start() { if(!name.trim()) return; localStorage.setItem("cpns_participant_name",name.trim()); const id="demo-"+Date.now(); localStorage.setItem("cpns_active_session",JSON.stringify({id,name:name.trim(),category,mode,count,startedAt:Date.now()})); nav(`/ujian/${id}`); }
-  return <div className="app-shell"><header className="simple-header"><Brand/><Link to="/" className="back-link"><ChevronLeft size={16}/> Kembali ke beranda</Link></header><main className="form-wrap"><div className="form-intro"><div className="eyebrow">MULAI PERJALANAN</div><h1>Siap untuk<br/><span>uji kemampuanmu?</span></h1><p>Lengkapi pengaturan berikut sebelum memulai sesi try out.</p></div><div className="setup-card"><div className="step-label">01 <span>IDENTITAS PESERTA</span></div><label className="field-label">Nama peserta</label><input className="text-input" placeholder="Masukkan nama lengkap" value={name} onChange={e=>setName(e.target.value)}/><p className="field-help">Tidak perlu membuat akun. Simpan token pemulihan saat fitur sesi online diaktifkan.</p>
-    <div className="step-label space-top">02 <span>PILIH KATEGORI UJIAN</span></div><div className="choice-grid">{[["ALL","Gabungan","TWK + TIU + TKP"],["TWK","TWK","Wawasan kebangsaan"],["TIU","TIU","Intelegensia umum"],["TKP","TKP","Karakteristik pribadi"]].map(([v,t,d])=><button key={v} className={`choice ${category===v?"selected":""}`} onClick={()=>setCategory(v)}><b>{t}</b><small>{d}</small></button>)}</div>
-    <div className="step-label space-top">03 <span>MODE PENGERJAAN</span></div><div className="mode-grid"><button className={`mode-choice ${mode==="practice"?"selected":""}`} onClick={()=>setMode("practice")}><BookOpen/><b>Mode latihan</b><small>Tanpa batas waktu, pembahasan dapat dipelajari.</small></button><button className={`mode-choice ${mode==="simulation"?"selected":""}`} onClick={()=>setMode("simulation")}><Clock3/><b>Mode simulasi</b><small>Dengan timer dan pembahasan setelah selesai.</small></button></div>
-    <div className="step-label space-top">04 <span>JUMLAH SOAL</span></div><select className="text-input" value={count} onChange={e=>setCount(e.target.value)}><option value="10">10 soal — pemanasan</option><option value="30">30 soal — latihan fokus</option><option value="60">60 soal — latihan intensif</option><option value="110">110 soal — simulasi panjang</option></select>
-    <button className="btn btn-primary btn-wide" disabled={!name.trim()} onClick={start}>Lanjutkan ke ujian <ArrowRight size={17}/></button><p className="demo-note">Mode preview: sesi saat ini menggunakan data contoh di browser.</p>
+  const [name,setName]=useState(getSavedName()); const [category,setCategory]=useState("all"); const [mode,setMode]=useState("practice"); const [count,setCount]=useState("30"); const [busy,setBusy]=useState(false); const [error,setError]=useState(""); const nav=useNavigate();
+  async function start() {
+    if(!name.trim()) return; setBusy(true);setError("");
+    try { const api=import.meta.env.VITE_API_URL||"http://localhost:8787"; const r=await fetch(`${api}/api/v1/sessions`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({participant_name:name.trim(),exam_type:category,mode,question_count:Number(count)})}); const d=await r.json(); if(!r.ok) throw new Error(d.error?.message||"Tidak dapat membuat sesi ujian.");
+      const s=d.data; localStorage.setItem("cpns_participant_name",name.trim()); localStorage.setItem("cpns_active_session",JSON.stringify({id:s.id,name:name.trim(),category,mode,count,token:s.recovery_token,expiresAt:s.expires_at,durationSeconds:s.duration_seconds}));
+      window.alert(`SIMPAN TOKEN PEMULIHAN INI. Token hanya ditampilkan sekali.\n\n${s.recovery_token}\n\nSimpan di tempat aman untuk memulihkan sesi.`); nav(`/ujian/${s.id}`);
+    } catch(e:any){setError(e.message||"Terjadi kesalahan");} finally{setBusy(false);}
+  }
+  return <div className="app-shell"><header className="simple-header"><Brand/><Link to="/" className="back-link"><ChevronLeft size={16}/> Kembali ke beranda</Link></header><main className="form-wrap"><div className="form-intro"><div className="eyebrow">MULAI PERJALANAN</div><h1>Siap untuk<br/><span>uji kemampuanmu?</span></h1><p>Lengkapi pengaturan berikut sebelum memulai sesi try out.</p></div><div className="setup-card"><div className="step-label">01 <span>IDENTITAS PESERTA</span></div><label className="field-label">Nama peserta</label><input className="text-input" placeholder="Masukkan nama lengkap" value={name} onChange={e=>setName(e.target.value)}/><p className="field-help">Simpan token pemulihan yang diberikan setelah sesi dibuat. <Link to="/pulihkan-sesi">Pulihkan sesi yang sudah ada</Link>.</p>
+    <div className="step-label space-top">02 <span>PILIH KATEGORI UJIAN</span></div><div className="choice-grid">{[["all","Gabungan","TWK + TIU + TKP"],["TWK","TWK","Wawasan kebangsaan"],["TIU","TIU","Intelegensia umum"],["TKP","TKP","Karakteristik pribadi"]].map(([v,t,d])=><button key={v} className={`choice ${category===v?"selected":""}`} onClick={()=>setCategory(v)}><b>{t}</b><small>{d}</small></button>)}</div>
+    <div className="step-label space-top">03 <span>MODE PENGERJAAN</span></div><div className="mode-grid"><button className={`mode-choice ${mode==="practice"?"selected":""}`} onClick={()=>setMode("practice")}><BookOpen/><b>Mode latihan</b><small>Tanpa batas waktu. Hasil dan pembahasan setelah selesai.</small></button><button className={`mode-choice ${mode==="simulation"?"selected":""}`} onClick={()=>setMode("simulation")}><Clock3/><b>Mode simulasi</b><small>Timer server dan pembahasan setelah selesai.</small></button></div>
+    <div className="step-label space-top">04 <span>JUMLAH SOAL</span></div><select className="text-input" value={count} onChange={e=>setCount(e.target.value)}><option value="10">10 soal — pemanasan</option><option value="30">30 soal — latihan fokus</option><option value="60">60 soal — latihan intensif</option><option value="110">110 soal — simulasi panjang</option></select>{error&&<div className="error-text">{error}</div>}<button className="btn btn-primary btn-wide" disabled={!name.trim()||busy} onClick={start}>{busy?"Menyiapkan ujian...":"Mulai ujian"} <ArrowRight size={17}/></button><p className="demo-note">Sesi dibuat dan jawaban disimpan melalui server.</p>
   </div></main></div>;
 }
 
+function RecoverSession(){
+ const [name,setName]=useState("");const [token,setToken]=useState("");const [error,setError]=useState("");const [busy,setBusy]=useState(false);const nav=useNavigate();
+ async function recover(e:any){e.preventDefault();setBusy(true);setError("");try{const api=import.meta.env.VITE_API_URL||"http://localhost:8787";const r=await fetch(`${api}/api/v1/sessions/recover`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({participant_name:name,recovery_token:token})});const d=await r.json();if(!r.ok)throw new Error(d.error?.message||"Sesi tidak ditemukan");const s=d.data;localStorage.setItem("cpns_active_session",JSON.stringify({id:s.id,name:s.name,mode:s.mode,token:s.recovery_token,expiresAt:s.expires_at,durationSeconds:s.duration_seconds}));if(s.status==="submitted")nav(`/hasil/${s.id}`);else nav(`/ujian/${s.id}`);}catch(e:any){setError(e.message);}finally{setBusy(false);}}
+ return <div className="login-page"><div className="login-card"><Brand/><div className="eyebrow">PEMULIHAN SESI</div><h1>Pulihkan ujian</h1><p>Masukkan nama peserta dan token pemulihan yang diberikan saat sesi dibuat.</p><form onSubmit={recover}><label>Nama peserta</label><input className="text-input" value={name} onChange={e=>setName(e.target.value)} required/><label>Token pemulihan</label><textarea className="text-input" rows={3} value={token} onChange={e=>setToken(e.target.value)} required/>{error&&<div className="error-text">{error}</div>}<button className="btn btn-primary btn-wide" disabled={busy}>{busy?"Memeriksa...":"Pulihkan sesi"}</button></form><Link to="/mulai" className="back-link centered">Kembali</Link></div></div>;
+}
+
 function Exam() {
-  const { sessionId } = useParams();
-  const nav = useNavigate();
-  const [idx, setIdx] = useState(0);
-  const [answers, setAnswers] = useState<Record<string, string>>({});
-  const [seconds, setSeconds] = useState(30 * 60);
-  const [showSubmit, setShowSubmit] = useState(false);
-  const [qs, setQs] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-
-  const session = JSON.parse(localStorage.getItem("cpns_active_session") || "{}");
-  const requestedCount = Number(session.count || 30);
-
-  useEffect(() => {
-    const apiUrl = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
-    if (!apiUrl) {
-      setLoading(false);
-      return;
-    }
-    const cat = session.category || "ALL";
-    fetch(`${apiUrl}/api/v1/questions?category=${cat}&limit=${requestedCount}`)
-      .then((r) => r.json())
-      .then((j) => {
-        if (Array.isArray(j.data)) {
-          setQs(j.data);
-          localStorage.setItem("cpns_active_questions", JSON.stringify(j.data));
-        }
-      })
-      .catch(() => {})
-      .finally(() => setLoading(false));
-  }, [session.category, requestedCount]);
-
-  useEffect(() => {
-    if (session.mode !== "simulation") return;
-    const t = setInterval(() => setSeconds((s) => Math.max(0, s - 1)), 1000);
-    return () => clearInterval(t);
-  }, [session.mode]);
-
-  useEffect(() => {
-    localStorage.setItem("cpns_answers_" + sessionId, JSON.stringify(answers));
-  }, [answers, sessionId]);
-
-  if (loading) {
-    return (
-      <div className="app-shell">
-        <header className="simple-header"><Brand /></header>
-        <main className="result-wrap"><p>Memuat soal ujian dari server...</p></main>
-      </div>
-    );
-  }
-
-  if (qs.length === 0) {
-    return (
-      <div className="app-shell">
-        <header className="simple-header"><Brand /><Link to="/mulai" className="back-link">Kembali</Link></header>
-        <main className="result-wrap">
-          <div className="eyebrow">BANK SOAL KOSONG</div>
-          <h1>Belum ada soal untuk kategori ini.</h1>
-          <p className="result-lead">Admin belum memublikasikan soal untuk kategori <b>{session.category || "yang dipilih"}</b>. Silakan pilih kategori lain atau hubungi administrator.</p>
-          <Link className="btn btn-primary" to="/mulai">Pilih Kategori Lain <ArrowRight size={16} /></Link>
-        </main>
-      </div>
-    );
-  }
-
-  const q = qs[idx % qs.length];
-  const mm = String(Math.floor(seconds / 60)).padStart(2, "0");
-  const ss = String(seconds % 60).padStart(2, "0");
-
-  function submit() {
-    localStorage.setItem(
-      "cpns_last_result",
-      JSON.stringify({ answers, session, questions: qs, submittedAt: Date.now() })
-    );
-    nav(`/hasil/${sessionId}`);
-  }
-
-  return (
-    <div className="exam-shell">
-      <header className="exam-header">
-        <Brand />
-        <div className="exam-person">
-          <span className="avatar">{(session.name || "P").slice(0, 1).toUpperCase()}</span>
-          <span>{session.name || "Peserta"}</span>
-        </div>
-      </header>
-
-      {qs.length < requestedCount && (
-        <div style={{ background: "#fef3c7", color: "#92400e", padding: "10px 16px", textAlign: "center", fontSize: "14px", borderBottom: "1px solid #fde68a" }}>
-          Catatan: Bank soal untuk kategori ini saat ini baru tersedia <b>{qs.length} soal</b> (dari target {requestedCount} soal yang dipilih).
-        </div>
-      )}
-
-      <main className="exam-layout">
-        <aside className="exam-side">
-          <div className="exam-side-title">LEMBAR UJIAN</div>
-          <h3>{session.category === "ALL" ? "Ujian Gabungan" : session.category || "Try Out CPNS"}</h3>
-          <p>{session.mode === "simulation" ? "Mode simulasi" : "Mode latihan"}</p>
-          <div className="side-progress">
-            <div><span>Terjawab</span><b>{Object.keys(answers).length}/{qs.length}</b></div>
-            <div className="progress"><i style={{ width: `${(Object.keys(answers).length / qs.length) * 100}%` }} /></div>
-          </div>
-          <div className="number-grid">
-            {qs.map((item, i) => (
-              <button
-                key={item.id}
-                className={`${idx === i ? "active" : ""} ${answers[item.id] ? "answered" : ""}`}
-                onClick={() => setIdx(i)}
-              >
-                {i + 1}
-              </button>
-            ))}
-          </div>
-          <div className="legend"><span><i className="legend-active" /> Aktif</span><span><i className="legend-done" /> Dijawab</span></div>
-          <button className="btn btn-outline btn-wide" onClick={() => setShowSubmit(true)}>Selesaikan ujian</button>
-        </aside>
-
-        <section className="question-area">
-          <div className="question-top">
-            <span className="question-category">{q.category} <i /> {q.topic}</span>
-            {session.mode === "simulation" ? (
-              <span className="timer"><Clock3 size={16} />{mm}:{ss}</span>
-            ) : (
-              <span className="practice-pill"><BookOpen size={15} /> Mode latihan</span>
-            )}
-          </div>
-          <div className="question-card">
-            <div className="question-number">PERTANYAAN {idx + 1} DARI {qs.length}</div>
-            <h2>{q.text}</h2>
-            <div className="answer-list">
-              {q.options.map((o: any) => (
-                <button
-                  key={o.label}
-                  onClick={() => setAnswers((a) => ({ ...a, [q.id]: o.label }))}
-                  className={`answer-option ${answers[q.id] === o.label ? "chosen" : ""}`}
-                >
-                  <span>{o.label}</span>
-                  <p>{o.text}</p>
-                  {answers[q.id] === o.label && <CheckCircle2 size={18} />}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="question-footer">
-            <button className="btn btn-light" disabled={idx === 0} onClick={() => setIdx((i) => i - 1)}>
-              <ChevronLeft size={17} /> Sebelumnya
-            </button>
-            <button className="btn btn-primary" onClick={() => (idx < qs.length - 1 ? setIdx((i) => i + 1) : setShowSubmit(true))}>
-              {idx === qs.length - 1 ? "Periksa jawaban" : "Soal berikutnya"} <ChevronRight size={17} />
-            </button>
-          </div>
-        </section>
-      </main>
-
-      {showSubmit && (
-        <div className="modal-backdrop">
-          <div className="confirm-modal">
-            <button className="modal-close" onClick={() => setShowSubmit(false)}><X /></button>
-            <div className="modal-icon"><Flag /></div>
-            <h2>Selesaikan ujian?</h2>
-            <p>Jawaban Anda akan dikoreksi dan menampilkan pembahasan resmi dari bank soal.</p>
-            <div className="modal-actions">
-              <button className="btn btn-light" onClick={() => setShowSubmit(false)}>Kembali</button>
-              <button className="btn btn-primary" onClick={submit}>Ya, selesaikan</button>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
+  const {sessionId}=useParams(); const nav=useNavigate(); const [idx,setIdx]=useState(0); const [answers,setAnswers]=useState<Record<string,string>>({}); const [seconds,setSeconds]=useState(0); const [showSubmit,setShowSubmit]=useState(false); const [questions,setQuestions]=useState<any[]>([]); const [loading,setLoading]=useState(true); const [error,setError]=useState(""); const [saving,setSaving]=useState(false);
+  const session=JSON.parse(localStorage.getItem("cpns_active_session")||"{}"); const api=import.meta.env.VITE_API_URL||"http://localhost:8787";
+  async function request(path:string,method="GET",body?:any){return fetch(`${api}${path}`,{method,headers:{"Content-Type":"application/json","X-Participant-Token":session.token||""},body:body?JSON.stringify(body):undefined});}
+  useEffect(()=>{let alive=true;(async()=>{try{const r=await request(`/api/v1/sessions/${sessionId}`);const d=await r.json();if(!r.ok)throw new Error(d.error?.message||"Sesi tidak ditemukan. Periksa token pemulihan.");if(!alive)return;setQuestions(d.data.questions||[]);setAnswers(Object.fromEntries((d.data.answers||[]).map((a:any)=>[a.question_id,a.selected_option_label])));if(d.data.expires_at)setSeconds(Math.max(0,Math.floor((new Date(d.data.expires_at).getTime()-Date.now())/1000)));}catch(e:any){if(alive)setError(e.message);}finally{if(alive)setLoading(false);}})();return()=>{alive=false;};},[sessionId]);
+  useEffect(()=>{if(session.mode!=="simulation"||loading||error)return;const t=setInterval(()=>setSeconds(s=>Math.max(0,s-1)),1000);return()=>clearInterval(t);},[session.mode,loading,error]);
+  const q=questions[idx]; const mm=String(Math.floor(seconds/60)).padStart(2,"0"), ss=String(seconds%60).padStart(2,"0");
+  async function choose(questionId:string,label:string){setSaving(true);try{const r=await request(`/api/v1/sessions/${sessionId}/answers`,"PUT",{question_id:questionId,selected_option_label:label});const d=await r.json();if(!r.ok)throw new Error(d.error?.message||"Jawaban gagal disimpan");setAnswers(a=>({...a,[questionId]:label}));}catch(e:any){setError(e.message);}finally{setSaving(false);}}
+  async function submit(){try{const r=await request(`/api/v1/sessions/${sessionId}/submit`,"POST",{});const d=await r.json();if(!r.ok)throw new Error(d.error?.message||"Gagal menyelesaikan ujian");localStorage.setItem("cpns_last_result",JSON.stringify({session, result:d.data}));nav(`/hasil/${sessionId}`);}catch(e:any){setError(e.message);setShowSubmit(false);}}
+  if(loading)return <div className="login-page"><div className="login-card">Memuat sesi ujian...</div></div>;
+  if(error&&!questions.length)return <div className="login-page"><div className="login-card"><h2>Sesi tidak dapat dibuka</h2><p>{error}</p><Link to="/mulai" className="btn btn-primary">Mulai sesi baru</Link></div></div>;
+  if(!q)return <div className="login-page"><div className="login-card">Tidak ada soal pada sesi ini.</div></div>;
+  return <div className="exam-shell"><header className="exam-header"><Brand/><div className="exam-person"><span className="avatar">{(session.name||"P").slice(0,1).toUpperCase()}</span><span>{session.name||"Peserta"}</span></div></header><main className="exam-layout"><aside className="exam-side"><div className="exam-side-title">LEMBAR UJIAN</div><h3>{session.category==="all"?"Ujian Gabungan":session.category||"Try Out CPNS"}</h3><p>{session.mode==="simulation"?"Mode simulasi":"Mode latihan"}</p><div className="side-progress"><div><span>Terjawab</span><b>{Object.keys(answers).length}/{questions.length}</b></div><div className="progress"><i style={{width:`${Object.keys(answers).length/questions.length*100}%`}}/></div></div><div className="number-grid">{questions.map((item,i)=><button key={item.id} className={`${idx===i?"active":""} ${answers[item.id]?"answered":""}`} onClick={()=>setIdx(i)}>{i+1}</button>)}</div><div className="legend"><span><i className="legend-active"/> Aktif</span><span><i className="legend-done"/> Dijawab</span></div><button className="btn btn-outline btn-wide" onClick={()=>setShowSubmit(true)}>Selesaikan ujian</button></aside><section className="question-area"><div className="question-top"><span className="question-category">{q.category} <i/> {q.topic}</span>{session.mode==="simulation"?<span className="timer"><Clock3 size={16}/>{mm}:{ss}</span>:<span className="practice-pill"><BookOpen size={15}/> Mode latihan</span>}</div><div className="question-card"><div className="question-number">PERTANYAAN {idx+1} DARI {questions.length}</div><h2>{q.text}</h2><div className="answer-list">{q.options.map((o:any)=><button key={o.label} disabled={saving||seconds===0&&session.mode==="simulation"} onClick={()=>choose(q.id,o.label)} className={`answer-option ${answers[q.id]===o.label?"chosen":""}`}><span>{o.label}</span><p>{o.text}</p>{answers[q.id]===o.label&&<CheckCircle2 size={18}/>}</button>)}</div>{saving&&<small>Menyimpan jawaban...</small>}{error&&<div className="error-text">{error}</div>}</div><div className="question-footer"><button className="btn btn-light" disabled={idx===0} onClick={()=>setIdx(i=>i-1)}><ChevronLeft size={17}/> Sebelumnya</button><button className="btn btn-primary" onClick={()=>idx<questions.length-1?setIdx(i=>i+1):setShowSubmit(true)}>{idx===questions.length-1?"Periksa jawaban":"Soal berikutnya"} <ChevronRight size={17}/></button></div></section></main>
+    {showSubmit&&<div className="modal-backdrop"><div className="confirm-modal"><button className="modal-close" onClick={()=>setShowSubmit(false)}><X/></button><div className="modal-icon"><Flag/></div><h2>Selesaikan ujian?</h2><p>Jawaban tersimpan di server. Setelah dikirim, sesi tidak dapat dilanjutkan.</p><div className="modal-actions"><button className="btn btn-light" onClick={()=>setShowSubmit(false)}>Kembali</button><button className="btn btn-primary" onClick={submit}>Ya, selesaikan</button></div></div></div>}
+  </div>;
 }
 
 function Result() {
-  const result = JSON.parse(localStorage.getItem("cpns_last_result") || "{}");
-  const session = result.session || {};
-  const answers: Record<string, string> = result.answers || {};
-  const qs: any[] = result.questions || [];
-
-  const correctCount = qs.filter((q) => q.answer && answers[q.id] === q.answer).length;
-
-  return (
-    <div className="app-shell">
-      <header className="simple-header"><Brand /><Link to="/" className="back-link">Beranda</Link></header>
-      <main className="result-wrap">
-        <div className="result-icon"><CheckCircle2 size={34} /></div>
-        <div className="eyebrow">SESI SELESAI</div>
-        <h1>Terima kasih telah<br /><span>menyelesaikan latihan.</span></h1>
-        <p className="result-lead">Berikut ringkasan skor dan pembahasan soal yang telah Anda kerjakan.</p>
-
-        <div className="result-card">
-          <div><span>Nama peserta</span><b>{session.name || "Peserta"}</b></div>
-          <div><span>Soal terjawab</span><b>{Object.keys(answers).length} / {qs.length}</b></div>
-          <div><span>Jawaban benar</span><b>{correctCount} soal</b></div>
-          <div><span>Mode</span><b>{session.mode === "simulation" ? "Simulasi" : "Latihan"}</b></div>
-        </div>
-
-        <h2>Pembahasan Soal</h2>
-        {qs.length === 0 ? (
-          <p>Data soal tidak ditemukan pada sesi ini.</p>
-        ) : (
-          qs.map((q, i) => {
-            const userAns = answers[q.id];
-            const isCorrect = q.answer && userAns === q.answer;
-            return (
-              <div className="review-card" key={q.id}>
-                <span className="question-category">Soal #{i + 1} · {q.category} · {q.topic}</span>
-                <h3>{q.text}</h3>
-                <p>
-                  Jawaban Anda: <b>{userAns || "Tidak dijawab"}</b>{" "}
-                  {q.answer && (
-                    <span style={{ color: isCorrect ? "#15803d" : "#dc2626", fontWeight: 600 }}>
-                      ({isCorrect ? "Benar" : `Salah · Kunci: ${q.answer}`})
-                    </span>
-                  )}
-                </p>
-                <p style={{ marginTop: "8px", whiteSpace: "pre-line" }}>{q.explanation}</p>
-                {q.trick && (
-                  <div className="tip-box">
-                    <Sparkles size={16} />
-                    <span><b>Catatan:</b> {q.trick}</span>
-                  </div>
-                )}
-              </div>
-            );
-          })
-        )}
-
-        <Link className="btn btn-primary" to="/mulai">Coba sesi baru <ArrowRight size={16} /></Link>
-      </main>
-    </div>
-  );
+  const {sessionId}=useParams(); const [result,setResult]=useState<any>(JSON.parse(localStorage.getItem("cpns_last_result")||"{}").result||null); const [error,setError]=useState(""); const session=JSON.parse(localStorage.getItem("cpns_active_session")||"{}"); const api=import.meta.env.VITE_API_URL||"http://localhost:8787";
+  useEffect(()=>{(async()=>{try{const r=await fetch(`${api}/api/v1/sessions/${sessionId}/result`,{headers:{"X-Participant-Token":session.token||""}});const d=await r.json();if(!r.ok)throw new Error(d.error?.message||"Hasil belum tersedia");setResult(d.data);}catch(e:any){setError(e.message);}})();},[sessionId]);
+  const details=result?.result_json?.details||[];
+  return <div className="app-shell"><header className="simple-header"><Brand/><Link to="/" className="back-link">Beranda</Link></header><main className="result-wrap"><div className="result-icon"><CheckCircle2 size={34}/></div><div className="eyebrow">SESI SELESAI</div><h1>Terima kasih telah<br/><span>menyelesaikan ujian.</span></h1>{error&&!result&&<p className="error-text">{error}</p>}{result&&<><p className="result-lead">Hasil dihitung oleh server dan tersimpan di database.</p><div className="result-card"><div><span>Nama peserta</span><b>{session.name||"Peserta"}</b></div><div><span>Total nilai</span><b>{result.total_score}</b></div><div><span>Terjawab</span><b>{result.correct_count+result.wrong_count+details.filter((d:any)=>d.category==="TKP"&&d.selected_option_label).length}/{details.length}</b></div></div><h2>Pembahasan soal</h2>{details.map((d:any,i:number)=><div className="review-card" key={d.question_id}><span className="question-category">{d.category} · Soal {i+1} · Skor {d.score}</span><h3>{d.question_text}</h3>{d.options?.map((o:any)=><p key={o.option_label}><b>{o.option_label}.</b> {o.option_text} {o.option_label===d.correct_option_label?"✓":""}</p>)}<p>Jawaban Anda: <b>{d.selected_option_label||"Tidak dijawab"}</b></p>{d.correct_option_label&&<p>Kunci jawaban: <b>{d.correct_option_label}</b></p>}<p>{d.explanation||"Pembahasan belum tersedia."}</p>{d.tips&&<div className="tip-box"><Sparkles size={16}/><span><b>Trik:</b> {d.tips}</span></div>}</div>)}</>}{!result&&!error&&<p>Memuat hasil...</p>}<Link className="btn btn-primary" to="/mulai">Coba sesi baru <ArrowRight size={16}/></Link></main></div>;
 }
 
 function AdminLogin() {
@@ -288,314 +90,57 @@ function AdminLogin() {
   async function login(e:any){e.preventDefault();setError(""); if(!email||!password){setError("Masukkan email dan password.");return;}
     const {supabase,isSupabaseConfigured}=await import("./lib/supabase");
     if(!isSupabaseConfigured||!supabase){setError("Supabase belum dikonfigurasi. Isi VITE_SUPABASE_URL dan VITE_SUPABASE_PUBLISHABLE_KEY terlebih dahulu.");return;}
-    const {error}=await supabase.auth.signInWithPassword({email,password});
-    if(error){setError(error.message);return;} nav("/admin/dashboard");
+    const {data,error}=await supabase.auth.signInWithPassword({email,password});
+    if(error){setError(error.message);return;}
+    const api = import.meta.env.VITE_API_URL || "http://localhost:8787";
+    const check = await fetch(`${api}/api/v1/admin/me`, {headers:{Authorization:`Bearer ${data.session.access_token}`}});
+    if(!check.ok){await supabase.auth.signOut();setError(check.status===403?"Akun ini belum terdaftar sebagai administrator.":"Tidak dapat memverifikasi hak akses admin. Periksa konfigurasi Worker.");return;}
+    nav("/admin/dashboard");
   }
   return <div className="login-page"><div className="login-card"><Brand/><div className="eyebrow">AREA ADMINISTRATOR</div><h1>Masuk ke dashboard</h1><p>Gunakan akun admin utama yang sudah dibuat di Supabase Auth.</p><form onSubmit={login}><label>Email admin</label><input className="text-input" type="email" value={email} onChange={e=>setEmail(e.target.value)} placeholder="admin@email.com"/><label>Password</label><input className="text-input" type="password" value={password} onChange={e=>setPassword(e.target.value)} placeholder="Password"/>{error&&<div className="error-text">{error}</div>}<button className="btn btn-primary btn-wide">Masuk <ArrowRight size={16}/></button></form><Link to="/" className="back-link centered">Kembali ke website</Link></div></div>;
 }
 function AdminLayout({children}:any) {
-  const [open,setOpen]=useState(false);
+  const [open,setOpen]=useState(false); const nav=useNavigate();
+  async function logout(){ const {supabase}=await import("./lib/supabase"); if(supabase) await supabase.auth.signOut(); nav("/admin/login",{replace:true}); }
   const links=[["/admin/dashboard","Dashboard",<LayoutDashboard/>],["/admin/questions","Bank soal",<BookOpen/>],["/admin/pdf","Impor PDF",<UploadCloud/>],["/admin/participants","Peserta",<Users/>],["/admin/settings","Pengaturan",<Settings/>]];
-  return <div className="admin-shell"><aside className={`admin-sidebar ${open?"open":""}`}><Brand/><div className="admin-label">MENU UTAMA</div>{links.map(([to,label,icon]:any)=><Link key={to} to={to} onClick={()=>setOpen(false)} className="admin-nav">{icon}{label}</Link>)}<div className="sidebar-bottom"><Link to="/" className="admin-nav"><LogOut/>Kembali ke website</Link></div></aside><main className="admin-main"><header className="admin-top"><button className="mobile-menu" onClick={()=>setOpen(!open)}><Menu/></button><span>Administrator / <b>Overview</b></span><span className="admin-avatar">A</span></header>{children}</main></div>;
+  return <div className="admin-shell"><aside className={`admin-sidebar ${open?"open":""}`}><Brand/><div className="admin-label">MENU UTAMA</div>{links.map(([to,label,icon]:any)=><Link key={to} to={to} onClick={()=>setOpen(false)} className="admin-nav">{icon}{label}</Link>)}<div className="sidebar-bottom"><button type="button" className="admin-nav" onClick={logout}><LogOut/>Keluar dari admin</button><Link to="/" className="admin-nav">Kembali ke website</Link></div></aside><main className="admin-main"><header className="admin-top"><button className="mobile-menu" onClick={()=>setOpen(!open)}><Menu/></button><span>Administrator / <b>Overview</b></span><span className="admin-avatar">A</span></header>{children}</main></div>;
 }
 function AdminDashboard() {
   const [pdfName,setPdfName]=useState("");
   return <AdminLayout><div className="admin-content"><div className="admin-welcome"><div><div className="eyebrow">RINGKASAN PLATFORM</div><h1>Dashboard admin</h1><p>Pantau bank soal, peserta, dan aktivitas try out.</p></div><Link className="btn btn-primary" to="/admin/pdf"><UploadCloud size={16}/> Impor soal PDF</Link></div><div className="admin-stat-grid"><AdminStat label="Total bank soal" value="0" note="Belum ada soal diterbitkan" icon={<BookOpen/>}/><AdminStat label="Peserta terdaftar" value="0" note="Data akan tampil dari API" icon={<Users/>}/><AdminStat label="Sesi ujian" value="0" note="Belum ada sesi online" icon={<Clock3/>}/><AdminStat label="PDF diproses" value="0" note="Menunggu integrasi processor" icon={<FileText/>}/></div><div className="admin-panel"><div className="panel-heading"><div><h2>Mulai dengan mengimpor soal</h2><p>Unggah PDF, periksa hasil ekstraksi, lalu publikasikan ke bank soal.</p></div><span className="status-badge">Langkah pertama</span></div><div className="upload-drop"><UploadCloud size={32}/><h3>Area impor PDF</h3><p>Pilih file PDF sumber soal. Proses OCR dan ekstraksi gambar akan diaktifkan setelah backend tersambung.</p><Link to="/admin/pdf" className="btn btn-primary">Buka impor PDF</Link></div></div><div className="admin-panel"><div className="panel-heading"><div><h2>Aktivitas terbaru</h2><p>Aktivitas akan muncul setelah API dan database terhubung.</p></div></div><div className="empty-state"><div><Search/></div><b>Belum ada aktivitas</b><span>Data aktivitas akan ditampilkan di sini.</span></div></div></div></AdminLayout>;
 }
 function AdminStat({label,value,note,icon}:any){return <div className="admin-stat"><div className="stat-icon">{icon}</div><span>{label}</span><b>{value}</b><small>{note}</small></div>}
+
+function AdminQuestions(){
+ const [items,setItems]=useState<any[]>([]); const [loading,setLoading]=useState(true); const [error,setError]=useState(""); const [category,setCategory]=useState("TWK"); const [question,setQuestion]=useState(""); const [topic,setTopic]=useState(""); const [options,setOptions]=useState(["","","",""]); const [scores,setScores]=useState([3,3,3,3]); const [answer,setAnswer]=useState("A"); const api=import.meta.env.VITE_API_URL||"http://localhost:8787";
+ async function auth(){const {supabase}=await import("./lib/supabase");const {data}=await supabase!.auth.getSession();return data.session?.access_token||"";}
+ async function load(){setLoading(true);try{const t=await auth();const r=await fetch(`${api}/api/v1/admin/questions`,{headers:{Authorization:`Bearer ${t}`}});const d=await r.json();if(!r.ok)throw new Error(d.error?.message||"Gagal memuat soal");setItems(d.data||[]);}catch(e:any){setError(e.message);}finally{setLoading(false);}}
+ useEffect(()=>{load();},[]);
+ async function create(e:any){e.preventDefault();setError("");try{const t=await auth();const body={category,topic,question_text:question,correct_option_label:category==="TKP"?null:answer,options:options.map((x,i)=>({x,i})).filter(v=>v.x.trim()).map(v=>({option_label:String.fromCharCode(65+v.i),option_text:v.x,score:category==="TKP"?scores[v.i]:null}))};const r=await fetch(`${api}/api/v1/admin/questions`,{method:"POST",headers:{Authorization:`Bearer ${t}`,"Content-Type":"application/json"},body:JSON.stringify(body)});const d=await r.json();if(!r.ok)throw new Error(d.error?.message||"Gagal menyimpan soal");setQuestion("");setTopic("");setOptions(["","","",""]);setScores([3,3,3,3]);await load();}catch(e:any){setError(e.message);}}
+ async function publish(id:string){try{const t=await auth();const r=await fetch(`${api}/api/v1/admin/questions/${id}/publish`,{method:"PATCH",headers:{Authorization:`Bearer ${t}`}});const d=await r.json();if(!r.ok)throw new Error(d.error?.message||"Tidak dapat menerbitkan soal");await load();}catch(e:any){setError(e.message);}}
+ return <AdminLayout><div className="admin-content"><div className="admin-welcome"><div><div className="eyebrow">MANAJEMEN</div><h1>Bank soal</h1><p>Kelola soal TWK, TIU, dan TKP. Soal baru tersimpan sebagai draft.</p></div></div><div className="admin-panel"><h2>Tambah soal manual</h2><form onSubmit={create}><label className="field-label">Kategori</label><select className="text-input" value={category} onChange={e=>setCategory(e.target.value)}><option>TWK</option><option>TIU</option><option>TKP</option></select><label className="field-label">Topik</label><input className="text-input" value={topic} onChange={e=>setTopic(e.target.value)} placeholder="Contoh: Pancasila / Numerik"/><label className="field-label">Pertanyaan</label><textarea className="text-input" rows={4} value={question} onChange={e=>setQuestion(e.target.value)} required/><label className="field-label">Pilihan jawaban (A-D)</label>{options.map((v,i)=><div key={i}><input className="text-input" value={v} onChange={e=>setOptions(old=>old.map((x,j)=>j===i?e.target.value:x))} placeholder={`Pilihan ${String.fromCharCode(65+i)}`}/>{category==="TKP"&&<select className="text-input" value={scores[i]} onChange={e=>setScores(old=>old.map((x,j)=>j===i?Number(e.target.value):x))}><option value={1}>Skor 1</option><option value={2}>Skor 2</option><option value={3}>Skor 3</option><option value={4}>Skor 4</option><option value={5}>Skor 5</option></select>}</div>)}{category!=="TKP"&&<><label className="field-label">Kunci jawaban</label><select className="text-input" value={answer} onChange={e=>setAnswer(e.target.value)}>{options.map((_,i)=><option key={i} value={String.fromCharCode(65+i)}>{String.fromCharCode(65+i)}</option>)}</select></>}<button className="btn btn-primary" type="submit">Simpan sebagai draft</button></form></div><div className="admin-panel"><div className="panel-heading"><div><h2>Daftar soal</h2><p>{items.length} soal ditemukan</p></div><button className="btn btn-light" onClick={load}>Muat ulang</button></div>{error&&<p className="error-text">{error}</p>}{loading?<p>Memuat...</p>:items.length?items.map(q=><div className="review-card" key={q.id}><span className="question-category">{q.category} · {q.status}</span><h3>{q.question_text}</h3><p>{q.topic||"Tanpa topik"} · {q.question_options?.length||0} pilihan</p>{q.status!=="published"&&<button className="btn btn-primary" onClick={()=>publish(q.id)}>Terbitkan</button>}</div>):<div className="empty-state"><div><BookOpen/></div><b>Belum ada soal</b><span>Tambahkan soal manual atau impor dari PDF.</span></div>}</div></div></AdminLayout>
+}
+
 function AdminPage({title,desc}:any){return <AdminLayout><div className="admin-content"><div className="admin-welcome"><div><div className="eyebrow">MANAJEMEN</div><h1>{title}</h1><p>{desc}</p></div></div><div className="admin-panel"><div className="empty-state"><div><FileText/></div><b>Modul belum tersambung</b><span>Halaman ini sudah disiapkan. Integrasikan endpoint Worker dan database untuk mengaktifkan datanya.</span></div></div></div></AdminLayout>}
-
-function QuestionsAdmin() {
-  const [questions, setQuestions] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [msg, setMsg] = useState("");
-  const apiUrl = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
-
-  async function loadQuestions() {
-    if (!apiUrl) return;
-    setLoading(true);
-    const { supabase } = await import("./lib/supabase");
-    const { data: s } = (await supabase?.auth.getSession()) || { data: { session: null } };
-    const token = s.session?.access_token;
-    if (!token) { setLoading(false); return; }
-
-    const res = await fetch(`${apiUrl}/api/v1/admin/questions`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (res.ok) {
-      const json = await res.json();
-      setQuestions(json.data || []);
-    }
-    setLoading(false);
-  }
-
-  async function publishAll(id?: string) {
-    const { supabase } = await import("./lib/supabase");
-    const { data: s } = (await supabase?.auth.getSession()) || { data: { session: null } };
-    const token = s.session?.access_token;
-    if (!token) return;
-
-    const res = await fetch(`${apiUrl}/api/v1/admin/questions/publish`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify(id ? { id } : {}),
-    });
-    if (res.ok) {
-      setMsg(id ? "Soal berhasil dipublikasikan!" : "Semua soal draf berhasil dipublikasikan!");
-      loadQuestions();
-    }
-  }
-
-  useEffect(() => { loadQuestions(); }, []);
-
-  return (
-    <AdminLayout>
-      <div className="admin-content">
-        <div className="admin-welcome">
-          <div>
-            <div className="eyebrow">BANK SOAL</div>
-            <h1>Bank soal ({questions.length})</h1>
-            <p>Periksa hasil ekstraksi PDF dan publikasikan agar muncul di ujian peserta.</p>
-          </div>
-          <button className="btn btn-primary" onClick={() => publishAll()} type="button">
-            Publish Semua Draf
-          </button>
-        </div>
-
-        {msg && <p style={{ color: "#15803d", fontWeight: 600, marginBottom: "12px" }}>{msg}</p>}
-
-        <div className="admin-panel">
-          {loading ? (
-            <p>Memuat soal dari database...</p>
-          ) : questions.length === 0 ? (
-            <p>Belum ada soal. Pastikan proses Impor PDF sudah berstatus REVIEW (100%).</p>
-          ) : (
-            <div style={{ display: "grid", gap: "14px" }}>
-              {questions.map((q, i) => (
-                <div key={q.id} style={{ padding: "14px", border: "1px solid #e2e8f0", borderRadius: "10px" }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "8px" }}>
-                    <span className="question-category">#{i + 1} · {q.category}</span>
-                    <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
-                      <span className="status-badge">{q.status.toUpperCase()}</span>
-                      {q.status !== "published" && (
-                        <button className="btn btn-primary" style={{ padding: "4px 10px", fontSize: "12px" }} onClick={() => publishAll(q.id)}>
-                          Publish
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <b>{q.question_text}</b>
-                  <ul style={{ marginTop: "8px", paddingLeft: "18px", fontSize: "14px" }}>
-                    {(q.question_options || [])
-                      .sort((a: any, b: any) => a.sort_order - b.sort_order)
-                      .map((o: any) => (
-                        <li key={o.id} style={{ fontWeight: o.option_label === q.correct_option_label ? 700 : 400 }}>
-                          {o.option_label}. {o.option_text} {o.option_label === q.correct_option_label ? "✓" : ""}
-                        </li>
-                      ))}
-                  </ul>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
-    </AdminLayout>
-  );
+function PdfAdmin(){
+  const [file,setFile]=useState<File|null>(null); const [busy,setBusy]=useState(false); const [message,setMessage]=useState(""); const [jobs,setJobs]=useState<any[]>([]); const [review,setReview]=useState<Record<string,any[]>>({});
+  const api=import.meta.env.VITE_API_URL||"http://localhost:8787";
+  async function token(){const {supabase}=await import("./lib/supabase"); const {data}=await supabase!.auth.getSession(); return data.session?.access_token||"";}
+  async function refresh(){try{const t=await token();const r=await fetch(`${api}/api/v1/admin/pdf/jobs`,{headers:{Authorization:`Bearer ${t}`}});if(r.ok){const d=await r.json();setJobs(d.data||[]);}}catch{}}
+  useEffect(()=>{refresh();},[]);
+  async function inspect(sourceId:string){try{const t=await token();const r=await fetch(`${api}/api/v1/admin/pdf/jobs/${sourceId}/questions`,{headers:{Authorization:`Bearer ${t}`}});const d=await r.json();if(!r.ok)throw new Error("Gagal memuat hasil ekstraksi");setReview(old=>({...old,[sourceId]:d.data||[]}));}catch(e:any){setMessage(e.message);}}
+  async function publishQuestion(id:string){try{const t=await token();const r=await fetch(`${api}/api/v1/admin/questions/${id}/publish`,{method:"PATCH",headers:{Authorization:`Bearer ${t}`}});const d=await r.json();if(!r.ok)throw new Error(d.error?.message||"Gagal menerbitkan");setMessage("Soal berhasil diterbitkan.");}catch(e:any){setMessage(e.message);}}
+  async function upload(){if(!file)return;setBusy(true);setMessage("");try{const t=await token();const form=new FormData();form.append("file",file);const r=await fetch(`${api}/api/v1/admin/pdf`,{method:"POST",headers:{Authorization:`Bearer ${t}`},body:form});const d=await r.json();if(!r.ok)throw new Error(d.error?.message||d.error?.details||"Upload gagal");setMessage("PDF berhasil diunggah dan masuk antrean pemrosesan.");setFile(null);await refresh();}catch(e:any){setMessage(e.message||"Terjadi kesalahan");}finally{setBusy(false);}}
+  return <AdminLayout><div className="admin-content"><div className="admin-welcome"><div><div className="eyebrow">BANK SOAL</div><h1>Impor PDF</h1><p>Unggah PDF untuk diekstrak menjadi draft bank soal. Semua hasil wajib diperiksa sebelum diterbitkan.</p></div></div><div className="admin-panel"><div className="upload-drop"><UploadCloud size={36}/><h3>Unggah PDF sumber soal</h3><p>PDF maksimal 50 MB. PDF teks akan diekstrak langsung; PDF scan akan dicoba menggunakan OCR Bahasa Indonesia dan Inggris.</p><input type="file" accept="application/pdf,.pdf" onChange={e=>setFile(e.target.files?.[0]||null)}/>{file&&<p>{file.name} · {(file.size/1024/1024).toFixed(2)} MB</p>}<button className="btn btn-primary" disabled={!file||busy} onClick={upload}>{busy?"Mengunggah...":"Unggah dan proses PDF"}</button>{message&&<p role="status">{message}</p>}</div></div><div className="admin-panel"><div className="panel-heading"><div><h2>Riwayat pemrosesan</h2><p>Status antrean dan jumlah halaman/soal akan tampil di sini.</p></div><button className="btn btn-light" onClick={refresh}>Muat ulang</button></div>{jobs.length?jobs.map(j=><div className="review-card" key={j.id}><b>{j.pdf_sources?.original_filename||j.pdf_source_id}</b><p>Status: {j.status} · Progres: {j.progress}%</p>{j.error_message&&<p>{j.error_message}</p>}<button className="btn btn-light" onClick={()=>inspect(j.pdf_source_id)}>Lihat hasil ekstraksi</button>{review[j.pdf_source_id]?.map(q=><div className="review-card" key={q.id}><span className="question-category">Halaman {q.source_page} · {q.category} · {q.status}</span><h3>{q.question_text}</h3><p>{q.question_options?.map((o:any)=>`${o.option_label}. ${o.option_text}`).join(" | ")}</p><p>Kunci: {q.correct_option_label||"Belum terdeteksi"}</p><p>{q.explanation||"Pembahasan perlu diisi saat review."}</p><button className="btn btn-primary" onClick={()=>publishQuestion(q.id)}>Terbitkan soal</button></div>)}</div>):<div className="empty-state"><div><FileText/></div><b>Belum ada PDF</b><span>Unggah PDF pertama untuk memulai.</span></div>}</div><div className="admin-panel"><h2>Alur review</h2><div className="review-steps"><span>1. Upload PDF</span><ArrowRight/><span>2. Ekstraksi teks & gambar</span><ArrowRight/><span>3. Review admin</span><ArrowRight/><span>4. Publish</span></div></div></div></AdminLayout>
 }
-
-
-function PdfAdmin() {
-  const [file, setFile] = useState<File | null>(null);
-  const [category, setCategory] = useState("TWK");
-  const [loading, setLoading] = useState(false);
-  const [msg, setMsg] = useState("");
-  const [err, setErr] = useState("");
-  const [items, setItems] = useState<any[]>([]);
-
-  const apiUrl = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
-
-  async function loadHistory() {
-    if (!apiUrl) return;
-    const { supabase } = await import("./lib/supabase");
-    const { data: sessionData } = (await supabase?.auth.getSession()) || { data: { session: null } };
-    const token = sessionData.session?.access_token;
-    if (!token) return;
-
-    const res = await fetch(`${apiUrl}/api/v1/admin/pdf`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (res.ok) {
-      const json = await res.json();
-      setItems(json.data || []);
-    }
-  }
-
-  useEffect(() => {
-    loadHistory();
-  }, []);
-
-  async function handleUpload(e: React.FormEvent) {
-    e.preventDefault();
-    setMsg("");
-    setErr("");
-    if (!file) {
-      setErr("Pilih file PDF terlebih dahulu.");
-      return;
-    }
-    if (!apiUrl) {
-      setErr("VITE_API_URL belum dikonfigurasi.");
-      return;
-    }
-
-    setLoading(true);
-    try {
-      const { supabase } = await import("./lib/supabase");
-      const { data: sessionData } = (await supabase?.auth.getSession()) || { data: { session: null } };
-      const token = sessionData.session?.access_token;
-      if (!token) {
-        setErr("Sesi admin habis. Silakan login ulang di /admin/login.");
-        setLoading(false);
-        return;
-      }
-
-      const fd = new FormData();
-      fd.append("file", file);
-      fd.append("category", category);
-
-      const res = await fetch(`${apiUrl}/api/v1/admin/pdf`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
-        body: fd,
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        setErr(json?.error?.message || "Gagal mengunggah PDF.");
-      } else {
-        setMsg(json.message || "PDF berhasil diunggah dan sedang diproses.");
-        setFile(null);
-        await loadHistory();
-      }
-    } catch (error: any) {
-      setErr(error?.message || "Gagal terhubung ke server API.");
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  return (
-    <AdminLayout>
-      <div className="admin-content">
-        <div className="admin-welcome">
-          <div>
-            <div className="eyebrow">BANK SOAL</div>
-            <h1>Impor PDF</h1>
-            <p>Unggah sumber soal untuk diproses menjadi draft bank soal.</p>
-          </div>
-          <button className="btn btn-light" onClick={loadHistory} type="button">
-            Segarkan status
-          </button>
-        </div>
-
-        <div className="admin-panel">
-          <form className="upload-drop" onSubmit={handleUpload}>
-            <UploadCloud size={36} />
-            <h3>Unggah PDF sumber soal</h3>
-            <p>Pilih kategori utama dan file PDF. File akan disimpan ke R2 lalu diekstrak oleh PDF Processor.</p>
-
-            <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", justifyContent: "center", margin: "12px 0" }}>
-            <select
-  className="text-input"
-  style={{ width: "auto" }}
-  value={category}
-  onChange={(e) => setCategory(e.target.value)}
->
-  <option value="ALL">Gabungan (TWK + TIU + TKP)</option>
-  <option value="TWK">Kategori: TWK</option>
-  <option value="TIU">Kategori: TIU</option>
-  <option value="TKP">Kategori: TKP</option>
-</select>
-
-
-              <input
-                type="file"
-                accept="application/pdf"
-                onChange={(e) => setFile(e.target.files?.[0] || null)}
-              />
-            </div>
-
-            <button className="btn btn-primary" type="submit" disabled={!file || loading}>
-              {loading ? "Mengunggah & memproses..." : "Upload & Proses PDF"}
-            </button>
-
-            {msg && <p style={{ color: "#15803d", fontWeight: 600, marginTop: "10px" }}>{msg}</p>}
-            {err && <div className="error-text" style={{ marginTop: "10px" }}>{err}</div>}
-          </form>
-        </div>
-
-        <div className="admin-panel">
-          <h2>Riwayat Impor PDF</h2>
-          {items.length === 0 ? (
-            <p style={{ color: "#64748b", marginTop: "8px" }}>Belum ada file PDF yang diunggah.</p>
-          ) : (
-            <div style={{ marginTop: "12px", display: "grid", gap: "10px" }}>
-              {items.map((item) => {
-                const job = item.pdf_processing_jobs?.[0];
-                return (
-                  <div
-                    key={item.id}
-                    style={{
-                      padding: "12px 16px",
-                      border: "1px solid #e2e8f0",
-                      borderRadius: "10px",
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      flexWrap: "wrap",
-                      gap: "8px",
-                    }}
-                  >
-                    <div>
-                      <b>{item.original_filename}</b>
-                      <div style={{ fontSize: "13px", color: "#64748b" }}>
-                        Key: {item.r2_key}
-                      </div>
-                      {job?.error_message && (
-                        <div style={{ fontSize: "12px", color: "#dc2626", marginTop: "4px" }}>
-                          Error: {job.error_message}
-                        </div>
-                      )}
-                    </div>
-                    <span className="status-badge">
-                      {job ? `${job.status.toUpperCase()} (${job.progress}%)` : item.status}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </div>
-    </AdminLayout>
-  );
+function AdminGuard({children}: any){
+  const [state,setState]=useState<"loading"|"ok"|"denied">("loading"); const location=useLocation();
+  useEffect(()=>{let alive=true;(async()=>{const {supabase}=await import("./lib/supabase");if(!supabase){if(alive)setState("denied");return;}const {data}=await supabase.auth.getSession();if(!data.session){if(alive)setState("denied");return;}const api=import.meta.env.VITE_API_URL||"http://localhost:8787";try{const r=await fetch(`${api}/api/v1/admin/me`,{headers:{Authorization:`Bearer ${data.session.access_token}`}});if(alive)setState(r.ok?"ok":"denied");}catch{if(alive)setState("denied");}})();return()=>{alive=false;};},[location.pathname]);
+  if(state==="loading")return <div className="login-page"><div className="login-card">Memeriksa sesi administrator...</div></div>;
+  if(state==="denied")return <Navigate to="/admin/login" replace state={{from:location.pathname}}/>;
+  return <>{children}</>;
 }
-
-
-function AdminGuard({children}: any){return <>{children}</>;}
 export default function App(){
-  return <Routes>
-    <Route path="/" element={<Home/>}/>
-    <Route path="/mulai" element={<Start/>}/>
-    <Route path="/ujian/:sessionId" element={<Exam/>}/>
-    <Route path="/hasil/:sessionId" element={<Result/>}/>
-    <Route path="/admin/login" element={<AdminLogin/>}/>
-    <Route path="/admin" element={<Navigate to="/admin/dashboard" replace/>}/>
-    <Route path="/admin/dashboard" element={<AdminGuard><AdminDashboard/></AdminGuard>}/>
-    <Route path="/admin/questions" element={<AdminGuard><QuestionsAdmin/></AdminGuard>}/>
-    <Route path="/admin/pdf" element={<AdminGuard><PdfAdmin/></AdminGuard>}/>
-    <Route path="/admin/participants" element={<AdminGuard><AdminPage title="Peserta" desc="Daftar peserta dan riwayat aktivitas."/></AdminGuard>}/>
-    <Route path="/admin/settings" element={<AdminGuard><AdminPage title="Pengaturan ujian" desc="Atur kategori, jumlah soal, durasi, dan skema penilaian."/></AdminGuard>}/>
-    <Route path="*" element={<Navigate to="/" replace/>}/>
-  </Routes>;
+  return <Routes><Route path="/" element={<Home/>}/><Route path="/mulai" element={<Start/>}/><Route path="/pulihkan-sesi" element={<RecoverSession/>}/><Route path="/ujian/:sessionId" element={<Exam/>}/><Route path="/hasil/:sessionId" element={<Result/>}/><Route path="/admin/login" element={<AdminLogin/>}/><Route path="/admin" element={<Navigate to="/admin/dashboard" replace/>}/>
+  <Route path="/admin/dashboard" element={<AdminGuard><AdminDashboard/></AdminGuard>}/><Route path="/admin/questions" element={<AdminGuard><AdminQuestions/></AdminGuard>}/><Route path="/admin/pdf" element={<AdminGuard><PdfAdmin/></AdminGuard>}/><Route path="/admin/participants" element={<AdminGuard><AdminPage title="Peserta" desc="Daftar peserta dan riwayat aktivitas."/ ></AdminGuard>}/><Route path="/admin/settings" element={<AdminGuard><AdminPage title="Pengaturan ujian" desc="Atur kategori, jumlah soal, durasi, dan skema penilaian."/ ></AdminGuard>}/><Route path="*" element={<Navigate to="/" replace/>}/></Routes>;
 }
-
