@@ -261,3 +261,15 @@ Frontend ujian yang ada masih menggunakan data contoh di browser. Jangan gunakan
 - **Processor 503:** cek Supabase dan R2 environment variables.
 - **OCR gagal:** pastikan Docker image memuat `tesseract-ocr-ind` dan `tesseract-ocr-eng`.
 - **Soal tidak terdeteksi:** format PDF mungkin tidak mengikuti pola nomor soal dan pilihan A–E; hasil ekstraksi harus diperiksa manual.
+
+
+## Memperbaiki deployment Worker: `Could not resolve hono`
+
+Jika Wrangler menampilkan `Could not resolve "hono"` atau `Could not resolve "hono/cors"`, dependency Worker belum terpasang di instalasi npm workspace. Jalankan perintah dari folder utama proyek (folder yang berisi `package.json` dan `package-lock.json` utama), bukan dari folder `apps/worker`:
+
+```bash
+npm install
+npm run deploy:worker
+```
+
+Perintah pertama memasang dependency seluruh workspace, termasuk `hono` yang dideklarasikan pada `apps/worker/package.json`. Perintah kedua menjalankan deployment Worker melalui workspace. Jangan menghapus `apps/worker/package.json`, `apps/worker/package-lock.json`, atau dependency `hono`. Jika masih gagal, pastikan terminal berada di folder utama proyek dan jalankan `npm ls hono --workspace @cpns/worker` untuk memeriksa instalasi.
