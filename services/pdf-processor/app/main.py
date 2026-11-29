@@ -57,13 +57,25 @@ def update_job(sb: Client, job_id: str, **fields: Any):
     sb.table("pdf_processing_jobs").update(fields).eq("id", job_id).execute()
 
 
-def detect_category(r2_key: str, text_block: str) -> str:
+def detect_category(r2_key: str, text_block: str, question_number: int = 0) -> str:
     upper_key = r2_key.upper()
     upper_text = text_block.upper()
     for cat in ("TWK", "TIU", "TKP"):
-        if cat in upper_key or f"[{cat}]" in upper_text or f"({cat})" in upper_text:
+        if f"[{cat}]" in upper_text or f"({cat})" in upper_text or f"SUBTES {cat}" in upper_text:
             return cat
+    for cat in ("TWK", "TIU", "TKP"):
+        if f"/{cat.lower()}/" in r2_key.lower():
+            return cat
+    # Jika mode gabungan (/all/), gunakan pembagian nomor SKD CPNS (30 TWK, 35 TIU, 45 TKP)
+    if "/all/" in r2_key.lower() and question_number > 0:
+        if question_number <= 30:
+            return "TWK"
+        elif question_number <= 65:
+            return "TIU"
+        else:
+            return "TKP"
     return "TWK"
+
 
 
 def parse_questions_from_text(full_text: str, default_category: str) -> list[dict[str, Any]]:

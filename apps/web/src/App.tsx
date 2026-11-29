@@ -193,16 +193,18 @@ function PdfAdmin() {
             <p>Pilih kategori utama dan file PDF. File akan disimpan ke R2 lalu diekstrak oleh PDF Processor.</p>
 
             <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", justifyContent: "center", margin: "12px 0" }}>
-              <select
-                className="text-input"
-                style={{ width: "auto" }}
-                value={category}
-                onChange={(e) => setCategory(e.target.value)}
-              >
-                <option value="TWK">Kategori: TWK</option>
-                <option value="TIU">Kategori: TIU</option>
-                <option value="TKP">Kategori: TKP</option>
-              </select>
+            <select
+  className="text-input"
+  style={{ width: "auto" }}
+  value={category}
+  onChange={(e) => setCategory(e.target.value)}
+>
+  <option value="ALL">Gabungan (TWK + TIU + TKP)</option>
+  <option value="TWK">Kategori: TWK</option>
+  <option value="TIU">Kategori: TIU</option>
+  <option value="TKP">Kategori: TKP</option>
+</select>
+
 
               <input
                 type="file"
