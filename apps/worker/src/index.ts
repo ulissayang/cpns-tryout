@@ -150,6 +150,9 @@ function randomToken() { const bytes = crypto.getRandomValues(new Uint8Array(32)
 function shortCode(){const alphabet="ABCDEFGHJKMNPQRSTUVWXYZ23456789";const bytes=crypto.getRandomValues(new Uint8Array(8));let s="";for(const b of bytes)s+=alphabet[b%alphabet.length];return s;}
 function formatCode(s:string){return s.slice(0,4)+"-"+s.slice(4);}
 function normalizeCode(s:string){return s.toUpperCase().replace(/[^A-Z0-9]/g,"");}
+let pubCache: { at: number; data: any[] } | null = null;
+const PUB_CACHE_TTL = 60000;
+function bustPubCache() { pubCache = null; }
 function shuffle<T>(items: T[]): T[] { const a = [...items]; for(let i=a.length-1;i>0;i--){const j=crypto.getRandomValues(new Uint32Array(1))[0]%(i+1);[a[i],a[j]]=[a[j],a[i]];} return a; }
 async function participantSession(c: any, sessionId: string) {
   const token = c.req.header("X-Participant-Token") || ""; if(!token) return null;
@@ -166,8 +169,14 @@ app.post("/api/v1/sessions", async c => {
   const name = String(body?.participant_name||"").trim(); const category = body?.exam_type || "all"; const mode = body?.mode;
   const count = Number(body?.question_count || 30);
   if(name.length<2 || name.length>100 || !["all","TWK","TIU","TKP"].includes(category) || !["practice","simulation"].includes(mode) || !Number.isInteger(count) || count<1 || count>110) return c.json({error:{code:"INVALID_INPUT",message:"Nama, kategori, mode, atau jumlah soal tidak valid."}},400);
-  const qr = await fetch(`${c.env.SUPABASE_URL}/rest/v1/questions?status=eq.published&select=id,category,topic,question_text,explanation,tips,correct_option_label,question_options(option_label,option_text,score),question_media(id,media_type,alt_text,sort_order)&limit=1000`, {headers:sbHeaders(c.env)});
-  const available:any[] = await qr.json(); if(!qr.ok) return c.json({error:{message:"Tidak dapat mengambil bank soal."}},500);
+  let available: any[];
+  if (pubCache && Date.now() - pubCache.at < PUB_CACHE_TTL) {
+    available = pubCache.data;
+  } else {
+    const qr = await fetch(`${c.env.SUPABASE_URL}/rest/v1/questions?status=eq.published&select=id,category,topic,question_text,explanation,tips,correct_option_label,question_options(option_label,option_text,score),question_media(id,media_type,alt_text,sort_order)&limit=1000`, {headers:sbHeaders(c.env)});
+    available = await qr.json(); if(!qr.ok) return c.json({error:{message:"Tidak dapat mengambil bank soal."}},500);
+    pubCache = { at: Date.now(), data: available };
+  }
   const byCat:Record<string,any[]>={TWK:[],TIU:[],TKP:[]};
   for(const q of available){ if(byCat[q.category]) byCat[q.category].push(q); }
   const totalAvail = category==="all" ? available.length : (byCat[category]?.length||0);
@@ -240,6 +249,7 @@ app.get("/api/v1/admin/questions", adminAuth, async c => {
   return c.json({ data: await r.json() }, r.status as any);
 });
 app.post("/api/v1/admin/questions", adminAuth, async c => {
+  bustPubCache();
   const body: any = await c.req.json().catch(() => null);
   if (!body?.category || !body?.question_text) return c.json({ error: { message: "Kategori dan teks soal wajib diisi." } }, 400);
   if (body.correct_option_label && !["A","B","C","D","E"].includes(body.correct_option_label)) return c.json({ error: { message: "Kunci jawaban harus A sampai E." } }, 400);
@@ -256,6 +266,7 @@ app.post("/api/v1/admin/questions", adminAuth, async c => {
   return c.json({ data: question }, 201);
 });
 app.post("/api/v1/admin/questions/:id/media", adminAuth, async c => {
+  bustPubCache();
   const id = c.req.param("id");
   const check = await fetch(`${c.env.SUPABASE_URL}/rest/v1/questions?id=eq.${encodeURIComponent(id)}&select=id`, { headers: sbHeaders(c.env) });
   const rows: any[] = await check.json();
@@ -281,9 +292,10 @@ app.get("/api/v1/media/:id", async c => {
   if (!r.ok || !rows.length) return c.json({ error: { message: "Media tidak ditemukan." } }, 404);
   const obj = await c.env.PDF_BUCKET.get(rows[0].r2_key);
   if (!obj) return c.json({ error: { message: "File media tidak ditemukan." } }, 404);
-  return new Response(obj.body, { headers: { "Content-Type": obj.httpMetadata?.contentType || "image/png", "Cache-Control": "public, max-age=86400" } });
+  return new Response(obj.body, { headers: { "Content-Type": obj.httpMetadata?.contentType || "image/png", "Cache-Control": "public, max-age=31536000, immutable" } });
 });
 app.delete("/api/v1/admin/questions/:id/media/:mediaId", adminAuth, async c => {
+  bustPubCache();
   const id = c.req.param("id"); const mediaId = c.req.param("mediaId");
   const r = await fetch(`${c.env.SUPABASE_URL}/rest/v1/question_media?id=eq.${encodeURIComponent(mediaId)}&question_id=eq.${encodeURIComponent(id)}&select=id,r2_key`, { headers: sbHeaders(c.env) });
   const rows: any[] = await r.json();
@@ -294,6 +306,7 @@ app.delete("/api/v1/admin/questions/:id/media/:mediaId", adminAuth, async c => {
   return c.json({ data: { deleted: true } });
 });
 async function deleteQuestion(c: any, id: string): Promise<"hard" | "archived" | "missing"> {
+  bustPubCache();
   const qr = await fetch(`${c.env.SUPABASE_URL}/rest/v1/questions?id=eq.${encodeURIComponent(id)}&select=id`, { headers: sbHeaders(c.env) });
   const qrows: any[] = await qr.json();
   if (!qr.ok || !qrows.length) return "missing";
@@ -326,6 +339,7 @@ app.post("/api/v1/admin/questions/bulk-delete", adminAuth, async c => {
   return c.json({ data: { deleted: hard + archived, hard, archived, failed } });
 });
 app.patch("/api/v1/admin/questions/:id/publish", adminAuth, async c => {
+  bustPubCache();
   const id = c.req.param("id");
   const check = await fetch(`${c.env.SUPABASE_URL}/rest/v1/questions?id=eq.${encodeURIComponent(id)}&select=id,category,question_text,correct_option_label`, { headers: sbHeaders(c.env) });
   const rows: any[] = await check.json();
