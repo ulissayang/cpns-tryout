@@ -593,13 +593,17 @@ app.get("/api/v1/admin/rankings", adminAuth, async c => {
   const scope = c.req.query("scope") || "all";
   const spec: any = ({ all: { exam_type: "all", count: 110 }, TWK: { exam_type: "TWK", count: 30 }, TIU: { exam_type: "TIU", count: 35 }, TKP: { exam_type: "TKP", count: 45 } } as any)[scope];
   if (!spec) return c.json({ error: { message: "Scope tidak valid." } }, 400);
-  const r = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions?select=id,participant_id,submitted_at,participants(display_name),exam_results(total_score,correct_count,wrong_count,unanswered_count,category_scores_json)&mode=eq.simulation&exam_type=eq.${spec.exam_type}&question_count=eq.${spec.count}&status=eq.submitted&limit=1000`, { headers: sbHeaders(c.env) });
+  const r = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions?select=id,participant_id,submitted_at,participants(display_name),exam_results(total_score,correct_count,wrong_count,unanswered_count,category_scores_json)&mode=eq.simulation&status=eq.submitted&limit=1000`, { headers: sbHeaders(c.env) });
   const rows: any = await r.json();
   if (!r.ok) return c.json({ error: { message: "Gagal memuat peringkat." } }, 500);
   const best = new Map<string, any>();
   for (const s of rows as any[]) {
     const res = Array.isArray(s.exam_results) ? s.exam_results[0] : s.exam_results;
     if (!res || res.total_score == null) continue;
+    const totalQ = (res.correct_count || 0) + (res.wrong_count || 0) + (res.unanswered_count || 0);
+    const cats = Object.keys(res.category_scores_json || {});
+    const inScope = scope === "all" ? totalQ === 110 : totalQ === spec.count && cats.length === 1 && cats[0] === scope;
+    if (!inScope) continue;
     const score = Number(res.total_score);
     const cur = best.get(s.participant_id);
     if (!cur || score > cur.score) best.set(s.participant_id, { participant_id: s.participant_id, name: s.participants?.display_name || "-", score, correct: res.correct_count, wrong: res.wrong_count, unanswered: res.unanswered_count, category_scores: res.category_scores_json, submitted_at: s.submitted_at, session_id: s.id });
