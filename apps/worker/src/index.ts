@@ -202,7 +202,14 @@ async function participantSession(c: any, sessionId: string) {
     if(!r.ok) continue; const rows:any[] = await r.json(); if(rows[0]) return rows[0];
   }
   return null;
-}
+} 
+// Offload blob besar (snapshot soal sesi & hasil ujian) ke R2; database hanya menyimpan penunjuk {r2_key}. Fallback inline bila R2 gagal.
+const snapKey = (sid:string)=>`snapshots/${sid}.json`;
+const resKey = (sid:string)=>`results/${sid}.json`;
+async function r2PutJson(env:any,key:string,obj:any){ try{ await env.PDF_BUCKET.put(key, JSON.stringify(obj), {httpMetadata:{contentType:"application/json"}}); return true; }catch(e){ console.error("r2_put_failed",key,String(e).slice(0,200)); return false; } }
+async function r2GetJson(env:any,key:string){ try{ const o=await env.PDF_BUCKET.get(key); if(!o) return null; return await o.json(); }catch(e){ console.error("r2_get_failed",key,String(e).slice(0,200)); return null; } }
+async function hydrateSnapshots(env:any, rows:any[]){ if(!rows?.length) return rows; const first=rows[0].question_snapshot_json; if(!first?.r2_key) return rows; const arr:any=await r2GetJson(env, first.r2_key); if(!Array.isArray(arr)) return rows; const byId=new Map(arr.map((s:any)=>[s.id,s])); return rows.map((r:any)=>({...r, question_snapshot_json: byId.get(r.question_id) || arr[(r.sequence_no||1)-1] || r.question_snapshot_json})); }
+async function hydrateResult(env:any, row:any){ if(row?.result_json?.r2_key){ const full:any=await r2GetJson(env,row.result_json.r2_key); if(full?.details) row.result_json={details:full.details}; } return row; }
 app.post("/api/v1/sessions", async c => {
   const body:any = await c.req.json().catch(()=>null);
   const name = String(body?.participant_name||"").trim(); const category = body?.exam_type || "all"; const mode = body?.mode;
@@ -268,10 +275,10 @@ app.post("/api/v1/sessions", async c => {
   const expires = mode === "simulation" ? new Date(Date.now()+duration*1000).toISOString() : null;
   const sessionRes = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions`,{method:"POST",headers:{...sbHeaders(c.env),Prefer:"return=representation"},body:JSON.stringify({participant_id:participant.id,mode,status:"in_progress",duration_seconds:duration,expires_at:expires,recovery_token_hash:tokenHash})});
   const sessions:any[] = await sessionRes.json(); if(!sessionRes.ok) return c.json({error:{message:"Gagal membuat sesi ujian."}},500);
-  const session = sessions[0]; const rows = selected.map((q:any,i:number)=>({session_id:session.id,question_id:q.id,sequence_no:i+1,question_snapshot_json:{id:q.id,category:q.category,topic:q.topic,question_text:q.question_text,explanation:q.explanation,tips:q.tips,correct_option_label:q.correct_option_label,options:shuffle(q.question_options||[]),media:(q.question_media||[]).filter((m:any)=>m.media_type==="image").sort((a:any,b:any)=>(a.sort_order||0)-(b.sort_order||0)).map((m:any)=>({id:m.id,alt_text:m.alt_text||null,sort_order:m.sort_order||0}))},option_order_json:[]}));
+  const session = sessions[0]; const snaps = selected.map((q:any)=>({id:q.id,category:q.category,topic:q.topic,question_text:q.question_text,explanation:q.explanation,tips:q.tips,correct_option_label:q.correct_option_label,options:shuffle(q.question_options||[]),media:(q.question_media||[]).filter((m:any)=>m.media_type==="image").sort((a:any,b:any)=>(a.sort_order||0)-(b.sort_order||0)).map((m:any)=>({id:m.id,alt_text:m.alt_text||null,sort_order:m.sort_order||0}))})); const snapStored = await r2PutJson(c.env, snapKey(session.id), snaps); const rows = selected.map((q:any,i:number)=>({session_id:session.id,question_id:q.id,sequence_no:i+1,question_snapshot_json: snapStored ? {r2_key:snapKey(session.id)} : snaps[i], option_order_json:[]}));
   const insert = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_session_questions`,{method:"POST",headers:sbHeaders(c.env),body:JSON.stringify(rows)});
-  if(!insert.ok) { await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions?id=eq.${session.id}`,{method:"DELETE",headers:sbHeaders(c.env)}).catch(()=>null); return err(c,500,"Gagal menyimpan soal sesi. Coba lagi."); }
-  const questions = rows.map((r:any)=>({id:r.question_id,category:r.question_snapshot_json.category,topic:r.question_snapshot_json.topic,text:r.question_snapshot_json.question_text,media:r.question_snapshot_json.media||[],options:r.question_snapshot_json.options.map((o:any)=>({label:o.option_label,text:o.option_text}))}));
+  if(!insert.ok) { await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions?id=eq.${session.id}`,{method:"DELETE",headers:sbHeaders(c.env)}).catch(()=>null); try{ await c.env.PDF_BUCKET.delete(snapKey(session.id)); }catch{} return err(c,500,"Gagal menyimpan soal sesi. Coba lagi."); }
+  const questions = snaps.map((x:any)=>({id:x.id,category:x.category,topic:x.topic,text:x.question_text,media:x.media||[],options:x.options.map((o:any)=>({label:o.option_label,text:o.option_text}))}));
   return c.json({data:{id:session.id,name,mode,category,question_count:count,expires_at:expires,duration_seconds:duration,recovery_token:recoveryToken,participant_code:participantCodeOut,questions}},201);
 });
 app.post("/api/v1/sessions/history", async c => {
@@ -296,7 +303,7 @@ app.post("/api/v1/sessions/history", async c => {
   if (submittedIds.length) {
     const rr = await sb(c.env, `exam_results?session_id=in.(${submittedIds.join(",")})&select=session_id,result_json`);
     if (rr.ok && Array.isArray(rr.data)) {
-      const bySession = new Map(rr.data.map((r:any)=>[r.session_id, r.result_json?.details||[]]));
+      const bySession = new Map<string,any[]>(); await Promise.all(rr.data.map(async (r:any)=>{ let d:any[]=r.result_json?.details||[]; if(r.result_json?.r2_key){ const full:any=await r2GetJson(c.env,r.result_json.r2_key); d=full?.details||[]; } bySession.set(r.session_id,d); }));
       for (const s of sessions) {
         const details:any[] = bySession.get(s.id) || [];
         if (!details.length) continue;
@@ -360,7 +367,7 @@ app.get("/api/v1/sessions/:id", async c => {
   const q = await sb(c.env, `exam_session_questions?session_id=eq.${session.id}&select=sequence_no,question_snapshot_json&order=sequence_no.asc`);
   const a = await sb(c.env, `exam_answers?session_id=eq.${session.id}&select=question_id,selected_option_label`);
   if (!q.ok || !Array.isArray(q.data) || !a.ok || !Array.isArray(a.data)) return err(c,500,"Gagal memuat sesi ujian.");
-  const qs:any[] = q.data; const answers:any[] = a.data;
+  const qs:any[] = await hydrateSnapshots(c.env, q.data); const answers:any[] = a.data;
   return c.json({data:{id:session.id,status:session.status,mode:session.mode,expires_at:session.expires_at,duration_seconds:session.duration_seconds,questions:qs.map((r:any)=>{const x=r.question_snapshot_json;return {id:x.id,category:x.category,topic:x.topic,text:x.question_text,media:x.media||[],options:(x.options||[]).map((o:any)=>({label:o.option_label,text:o.option_text}))}}),answers}});
 });
 app.put("/api/v1/sessions/:id/answers", async c => {
@@ -368,13 +375,13 @@ app.put("/api/v1/sessions/:id/answers", async c => {
   if(session.status!=="in_progress") return c.json({error:{message:"Sesi sudah ditutup."}},409);
   if(session.mode==="simulation" && new Date(session.expires_at).getTime()<=Date.now()) return c.json({error:{message:"Waktu ujian sudah habis."}},410);
   const body:any=await c.req.json().catch(()=>null); if(!body?.question_id || !["A","B","C","D","E"].includes(body.selected_option_label)) return c.json({error:{message:"Jawaban tidak valid."}},400);
-  const check=await sb(c.env, `exam_session_questions?session_id=eq.${session.id}&question_id=eq.${encodeURIComponent(body.question_id)}&select=question_snapshot_json`); if(!check.ok||!Array.isArray(check.data))return err(c,500,"Gagal memeriksa soal sesi."); if(!check.data.length)return err(c,403,"Soal bukan bagian dari sesi ini."); const snapOpts:any[]=check.data[0].question_snapshot_json?.options||[]; if(!snapOpts.some((o:any)=>o.option_label===body.selected_option_label))return err(c,400,"Pilihan jawaban tidak tersedia untuk soal ini.");
+  const check=await sb(c.env, `exam_session_questions?session_id=eq.${session.id}&question_id=eq.${encodeURIComponent(body.question_id)}&select=question_snapshot_json`); if(!check.ok||!Array.isArray(check.data))return err(c,500,"Gagal memeriksa soal sesi."); if(!check.data.length)return err(c,403,"Soal bukan bagian dari sesi ini."); let snapOne:any=check.data[0].question_snapshot_json; if(snapOne?.r2_key){ const arr:any=await r2GetJson(c.env,snapOne.r2_key); snapOne=Array.isArray(arr)?arr.find((s:any)=>s.id===body.question_id):null; } const snapOpts:any[]=snapOne?.options||[]; if(!snapOpts.some((o:any)=>o.option_label===body.selected_option_label))return err(c,400,"Pilihan jawaban tidak tersedia untuk soal ini.");
   const r=await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_answers?on_conflict=session_id,question_id`,{method:"POST",headers:{...sbHeaders(c.env),Prefer:"resolution=merge-duplicates,return=representation"},body:JSON.stringify({session_id:session.id,question_id:body.question_id,selected_option_label:body.selected_option_label,answered_at:new Date().toISOString(),revision:1})});
   const data=await r.json(); return c.json({data},r.status as any);
 });
 app.post("/api/v1/sessions/:id/submit", async c => {
   const session=await participantSession(c,c.req.param("id")); if(!session)return c.json({error:{message:"Token peserta tidak valid."}},401);
-  const existingResult = async () => { const rr=await sb(c.env, `exam_results?session_id=eq.${session.id}&select=*`); return rr.ok && Array.isArray(rr.data) ? (rr.data[0]||null) : null; };
+  const existingResult = async () => { const rr=await sb(c.env, `exam_results?session_id=eq.${session.id}&select=*`); const row = rr.ok && Array.isArray(rr.data) ? (rr.data[0]||null) : null; return row ? await hydrateResult(c.env,row) : null; };
   if(session.status!=="in_progress"){const ex=await existingResult(); if(ex) return c.json({data:ex}); /* sesi tertutup tapi hasil belum tersimpan -> hitung ulang di bawah */ }
   else {
     // Kunci sesi dulu (guarded) agar jawaban baru tidak masuk di tengah penilaian dan submit ganda tidak balapan.
@@ -382,16 +389,16 @@ app.post("/api/v1/sessions/:id/submit", async c => {
     if (!lock.ok) return err(c,500,"Gagal menutup sesi ujian.");
     if (!Array.isArray(lock.data) || !lock.data.length) { const ex=await existingResult(); if(ex) return c.json({data:ex}); }
   }
-  const qr=await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_session_questions?session_id=eq.${session.id}&select=question_id,sequence_no,question_snapshot_json&order=sequence_no.asc`,{headers:sbHeaders(c.env)}); const questions:any[]=await qr.json();
+  const qr=await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_session_questions?session_id=eq.${session.id}&select=question_id,sequence_no,question_snapshot_json&order=sequence_no.asc`,{headers:sbHeaders(c.env)}); const questions:any[]=await hydrateSnapshots(c.env, await qr.json());
   const ar=await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_answers?session_id=eq.${session.id}&select=question_id,selected_option_label,answered_at`,{headers:sbHeaders(c.env)}); const answers:any[]=await ar.json(); const answerMap=new Map(answers.map(a=>[a.question_id,a.selected_option_label]));
   let total=0,correct=0,wrong=0,unanswered=0;const cats:any={TWK:0,TIU:0,TKP:0};const detail:any[]=[];
   for(const row of questions){const q:any=row.question_snapshot_json;const selected=answerMap.get(row.question_id);const option=(q.options||[]).find((o:any)=>o.option_label===selected);let score=0;if(!selected)unanswered++;else if(q.category==="TKP"){score=Number(option?.score||0);if(score===5)correct++;else wrong++;}else if(selected===q.correct_option_label){score=5;correct++;}else wrong++;total+=score;cats[q.category]=(cats[q.category]||0)+score;detail.push({question_id:row.question_id,sequence_no:row.sequence_no,question_text:q.question_text,media:q.media||[],options:q.options,selected_option_label:selected||null,correct_option_label:q.correct_option_label,score,explanation:q.explanation,tips:q.tips,category:q.category,topic:q.topic||null});}
   const lastAns=answers.reduce((m:number,a:any)=>{const ts=a.answered_at?new Date(a.answered_at).getTime():0;return ts>m?ts:m;},0); const endTs=session.mode==="practice"&&lastAns?lastAns:Date.now(); const duration=Math.max(0,Math.floor((endTs-new Date(session.started_at).getTime())/1000));
-  const result={total_score:total,category_scores_json:cats,correct_count:correct,wrong_count:wrong,unanswered_count:unanswered,duration_seconds:duration,result_json:{details:detail}};
+  const resStored = await r2PutJson(c.env, resKey(session.id), {details:detail}); const result={total_score:total,category_scores_json:cats,correct_count:correct,wrong_count:wrong,unanswered_count:unanswered,duration_seconds:duration,result_json: resStored ? {r2_key:resKey(session.id),details:[]} : {details:detail}};
   const rr=await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_results`,{method:"POST",headers:{...sbHeaders(c.env),Prefer:"return=representation"},body:JSON.stringify({session_id:session.id,...result})});const results:any[]=(await rr.json().catch(()=>[])) as any[];if(!rr.ok){const ex=await existingResult(); if(ex) return c.json({data:ex}); return err(c,500,"Gagal menyimpan hasil ujian.");}
-  return c.json({data:{...results[0],answered_count:questions.length-unanswered}});
+  return c.json({data:{...results[0],result_json:{details:detail},answered_count:questions.length-unanswered}});
 });
-app.get("/api/v1/sessions/:id/result", async c=>{const session=await participantSession(c,c.req.param("id"));if(!session)return c.json({error:{message:"Token peserta tidak valid."}},401);if(session.status!=="submitted"&&session.status!=="expired")return c.json({error:{message:"Ujian belum selesai."}},409);const r=await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_results?session_id=eq.${session.id}&select=*`,{headers:sbHeaders(c.env)});const rows:any[]=await r.json();return c.json({data:rows[0]||null});});
+app.get("/api/v1/sessions/:id/result", async c=>{const session=await participantSession(c,c.req.param("id"));if(!session)return c.json({error:{message:"Token peserta tidak valid."}},401);if(session.status!=="submitted"&&session.status!=="expired")return c.json({error:{message:"Ujian belum selesai."}},409);const r=await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_results?session_id=eq.${session.id}&select=*`,{headers:sbHeaders(c.env)});const rows:any[]=await r.json();return c.json({data: rows[0] ? await hydrateResult(c.env,rows[0]) : null});});
 app.get("/api/v1/admin/questions", adminAuth, async c => {
   const r = await fetch(`${c.env.SUPABASE_URL}/rest/v1/questions?status=neq.archived&select=*,question_options(*),question_media(*)&order=created_at.desc&limit=1000`, { headers: sbHeaders(c.env) });
   return c.json({ data: await r.json() }, r.status as any);
@@ -612,7 +619,7 @@ app.delete("/api/v1/admin/participants/:id", adminAuth, async c => {
   const sRows: any[] = (await sc.json().catch(()=>[])) as any[];
   // Hapus semua sesi dulu: exam_session_questions, exam_answers, exam_results ikut terhapus (cascade).
   const ds = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions?participant_id=eq.${encodeURIComponent(id)}`, { method: "DELETE", headers: sbHeaders(c.env) });
-  if (!ds.ok) return c.json({ error: { message: "Gagal menghapus sesi peserta." } }, 500);
+  if (!ds.ok) return c.json({ error: { message: "Gagal menghapus sesi peserta." } }, 500); for (const sRow of (Array.isArray(sRows)?sRows:[])) { try{ await c.env.PDF_BUCKET.delete(snapKey(sRow.id)); }catch{} try{ await c.env.PDF_BUCKET.delete(resKey(sRow.id)); }catch{} }
   const dp = await fetch(`${c.env.SUPABASE_URL}/rest/v1/participants?id=eq.${encodeURIComponent(id)}`, { method: "DELETE", headers: sbHeaders(c.env) });
   if (!dp.ok) return c.json({ error: { message: "Sesi terhapus, tetapi data peserta gagal dihapus." } }, 500);
   return c.json({ data: { deleted: true, name: rows[0].display_name, sessions: Array.isArray(sRows) ? sRows.length : 0 } });
