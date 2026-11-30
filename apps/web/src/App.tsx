@@ -309,7 +309,7 @@ function VisitCounts(){
   const [v,setV]=useState<any>(null);
   useEffect(()=>{apiFetch("/api/v1/stats/visits").then(d=>setV(d?.data||null)).catch(()=>{});},[]);
   if(!v)return null;
-  return <span className="visit-counts">Pengunjung — Ruang CPNS: {Number(v.tryout||0).toLocaleString("id-ID")} · Ruang Formasi CPNS: {Number(v.portal||0).toLocaleString("id-ID")}</span>;
+  return <span className="visit-counts">Pengunjung: {Number(v.tryout||0).toLocaleString("id-ID")}</span>;
 }
 function App(){
   useEffect(()=>{try{const day=new Date().toISOString().slice(0,10);if(localStorage.getItem("cpns_visit_day")!==day){localStorage.setItem("cpns_visit_day",day);fetch(`${api}/api/v1/stats/visit`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({site:"tryout"})}).catch(()=>{});}}catch{}},[]);
