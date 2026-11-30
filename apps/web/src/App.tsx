@@ -304,14 +304,13 @@ function AdminGuard({children}: any){
   if(state==="denied")return <Navigate to="/admin/login" replace state={{from:location.pathname}}/>;
   return <>{children}</>;
 }
-export default 
 function VisitCounts(){
   const [v,setV]=useState<any>(null);
-  useEffect(()=>{apiFetch("/api/v1/stats/visits").then(d=>setV(d?.data||null)).catch(()=>{});},[]);
+  useEffect(()=>{apiFetch("/api/v1/stats/visits").then(d=>setV(d||null)).catch(()=>{});},[]);
   if(!v)return null;
   return <span className="visit-counts">Pengunjung: {Number(v.tryout||0).toLocaleString("id-ID")}</span>;
 }
-function App(){
+export default function App(){
   useEffect(()=>{try{const day=new Date().toISOString().slice(0,10);if(localStorage.getItem("cpns_visit_day")!==day){localStorage.setItem("cpns_visit_day",day);fetch(`${api}/api/v1/stats/visit`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({site:"tryout"})}).catch(()=>{});}}catch{}},[]);
   useEffect(()=>{const check=async()=>{if(location.pathname.startsWith("/admin"))return;try{const r=await fetch("/version.json",{cache:"no-store"});if(!r.ok)return;const d=await r.json();if(d.build&&d.build!==__BUILD_ID__&&!sessionStorage.getItem("cpns_reloaded_"+d.build)){sessionStorage.setItem("cpns_reloaded_"+d.build,"1");location.reload();}}catch{}};check();const onVis=()=>{if(document.visibilityState==="visible")check();};document.addEventListener("visibilitychange",onVis);window.addEventListener("focus",check);return ()=>{document.removeEventListener("visibilitychange",onVis);window.removeEventListener("focus",check);};},[]);
   return <Routes><Route path="/" element={<Home/>}/><Route path="/mulai" element={<Start/>}/><Route path="/pulihkan-sesi" element={<RecoverSession/>}/><Route path="/riwayat" element={<History/>}/><Route path="/ujian/:sessionId" element={<Exam/>}/><Route path="/hasil/:sessionId" element={<Result/>}/><Route path="/admin/login" element={<AdminLogin/>}/><Route path="/admin" element={<Navigate to="/admin/dashboard" replace/>}/>
