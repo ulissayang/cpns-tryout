@@ -336,19 +336,21 @@ app.put("/api/v1/sessions/:id/answers", async c => {
 app.post("/api/v1/sessions/:id/submit", async c => {
   const session=await participantSession(c,c.req.param("id")); if(!session)return c.json({error:{message:"Token peserta tidak valid."}},401);
   const existingResult = async () => { const rr=await sb(c.env, `exam_results?session_id=eq.${session.id}&select=*`); return rr.ok && Array.isArray(rr.data) ? (rr.data[0]||null) : null; };
-  if(session.status!=="in_progress"){return c.json({data:await existingResult()});}
-  // Kunci sesi dulu (guarded) agar jawaban baru tidak masuk di tengah penilaian dan submit ganda tidak balapan.
-  const lock = await sb(c.env, `exam_sessions?id=eq.${session.id}&status=eq.in_progress`, { method:"PATCH", headers:{Prefer:"return=representation"}, body:JSON.stringify({status:"submitted",submitted_at:new Date().toISOString()}) });
-  if (!lock.ok) return err(c,500,"Gagal menutup sesi ujian.");
-  if (!Array.isArray(lock.data) || !lock.data.length) return c.json({data:await existingResult()});
+  if(session.status!=="in_progress"){const ex=await existingResult(); if(ex) return c.json({data:ex}); /* sesi tertutup tapi hasil belum tersimpan -> hitung ulang di bawah */ }
+  else {
+    // Kunci sesi dulu (guarded) agar jawaban baru tidak masuk di tengah penilaian dan submit ganda tidak balapan.
+    const lock = await sb(c.env, `exam_sessions?id=eq.${session.id}&status=eq.in_progress`, { method:"PATCH", headers:{Prefer:"return=representation"}, body:JSON.stringify({status:"submitted",submitted_at:new Date().toISOString()}) });
+    if (!lock.ok) return err(c,500,"Gagal menutup sesi ujian.");
+    if (!Array.isArray(lock.data) || !lock.data.length) { const ex=await existingResult(); if(ex) return c.json({data:ex}); }
+  }
   const qr=await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_session_questions?session_id=eq.${session.id}&select=question_id,sequence_no,question_snapshot_json&order=sequence_no.asc`,{headers:sbHeaders(c.env)}); const questions:any[]=await qr.json();
   const ar=await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_answers?session_id=eq.${session.id}&select=question_id,selected_option_label,answered_at`,{headers:sbHeaders(c.env)}); const answers:any[]=await ar.json(); const answerMap=new Map(answers.map(a=>[a.question_id,a.selected_option_label]));
   let total=0,correct=0,wrong=0,unanswered=0;const cats:any={TWK:0,TIU:0,TKP:0};const detail:any[]=[];
   for(const row of questions){const q:any=row.question_snapshot_json;const selected=answerMap.get(row.question_id);const option=(q.options||[]).find((o:any)=>o.option_label===selected);let score=0;if(!selected)unanswered++;else if(q.category==="TKP"){score=Number(option?.score||0);}else if(selected===q.correct_option_label){score=5;correct++;}else wrong++;total+=score;cats[q.category]=(cats[q.category]||0)+score;detail.push({question_id:row.question_id,sequence_no:row.sequence_no,question_text:q.question_text,media:q.media||[],options:q.options,selected_option_label:selected||null,correct_option_label:q.correct_option_label,score,explanation:q.explanation,tips:q.tips,category:q.category});}
   const lastAns=answers.reduce((m:number,a:any)=>{const ts=a.answered_at?new Date(a.answered_at).getTime():0;return ts>m?ts:m;},0); const endTs=session.mode==="practice"&&lastAns?lastAns:Date.now(); const duration=Math.max(0,Math.floor((endTs-new Date(session.started_at).getTime())/1000));
-  const result={total_score:total,category_scores_json:cats,correct_count:correct,wrong_count:wrong,unanswered_count:unanswered,answered_count:questions.length-unanswered,duration_seconds:duration,result_json:{details:detail}};
+  const result={total_score:total,category_scores_json:cats,correct_count:correct,wrong_count:wrong,unanswered_count:unanswered,duration_seconds:duration,result_json:{details:detail}};
   const rr=await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_results`,{method:"POST",headers:{...sbHeaders(c.env),Prefer:"return=representation"},body:JSON.stringify({session_id:session.id,...result})});const results:any[]=(await rr.json().catch(()=>[])) as any[];if(!rr.ok){const ex=await existingResult(); if(ex) return c.json({data:ex}); return err(c,500,"Gagal menyimpan hasil ujian.");}
-  return c.json({data:results[0]});
+  return c.json({data:{...results[0],answered_count:questions.length-unanswered}});
 });
 app.get("/api/v1/sessions/:id/result", async c=>{const session=await participantSession(c,c.req.param("id"));if(!session)return c.json({error:{message:"Token peserta tidak valid."}},401);if(session.status!=="submitted"&&session.status!=="expired")return c.json({error:{message:"Ujian belum selesai."}},409);const r=await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_results?session_id=eq.${session.id}&select=*`,{headers:sbHeaders(c.env)});const rows:any[]=await r.json();return c.json({data:rows[0]||null});});
 app.get("/api/v1/admin/questions", adminAuth, async c => {
