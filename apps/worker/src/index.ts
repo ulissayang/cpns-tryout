@@ -210,6 +210,29 @@ async function r2PutJson(env:any,key:string,obj:any){ try{ await env.PDF_BUCKET.
 async function r2GetJson(env:any,key:string){ try{ const o=await env.PDF_BUCKET.get(key); if(!o) return null; return await o.json(); }catch(e){ console.error("r2_get_failed",key,String(e).slice(0,200)); return null; } }
 async function hydrateSnapshots(env:any, rows:any[]){ if(!rows?.length) return rows; const first=rows[0].question_snapshot_json; if(!first?.r2_key) return rows; const arr:any=await r2GetJson(env, first.r2_key); if(!Array.isArray(arr)) return rows; const byId=new Map(arr.map((s:any)=>[s.id,s])); return rows.map((r:any)=>({...r, question_snapshot_json: byId.get(r.question_id) || arr[(r.sequence_no||1)-1] || r.question_snapshot_json})); }
 async function hydrateResult(env:any, row:any){ if(row?.result_json?.r2_key){ const full:any=await r2GetJson(env,row.result_json.r2_key); if(full?.details) row.result_json={details:full.details}; } return row; }
+
+// Proporsi tetap simulasi penuh (standar situs mengikuti struktur materi resmi KepmenPANRB 674/2026;
+// jumlah per subtopik tidak diterbitkan resmi, ditetapkan di sini agar komposisi tiap simulasi sama).
+const FULL_COMPOSITION: Record<string, Record<string, number>> = {
+  TWK: { "Nasionalisme": 6, "Integritas": 6, "Bela Negara": 6, "Empat Konsensus Kebangsaan": 6, "Bahasa Indonesia": 6 },
+  TIU: { "Verbal Analogi": 4, "Verbal Silogisme": 4, "Verbal Analitis": 4, "Numerik Berhitung": 4, "Deret Angka": 3, "Perbandingan Kuantitatif": 2, "Kecukupan Data": 2, "Analisis Tabel": 2, "Figural Serial": 4, "Figural Matriks": 3, "Figural Analogi": 3 },
+  TKP: { "Pelayanan Publik": 8, "Jejaring Kerja": 8, "Profesionalisme": 8, "Sosial Budaya": 7, "Adaptasi TIK": 7, "Anti Radikalisme": 7 }
+};
+const TOPIC_GROUP: Record<string, string> = { "Figural Rotasi dan Cermin": "Figural Serial", "Figural Pola Berbeda": "Figural Serial" };
+function pickStratified(pool: any[], cat: string): any[] {
+  const spec = FULL_COMPOSITION[cat];
+  const need = Object.values(spec).reduce((a, b) => a + b, 0);
+  const byTopic: Record<string, any[]> = {};
+  for (const q of pool) { const g = TOPIC_GROUP[q.topic] || q.topic || ""; (byTopic[g] ||= []).push(q); }
+  const picked: any[] = []; const used = new Set<string>();
+  for (const [topic, n] of Object.entries(spec)) {
+    for (const q of shuffle(byTopic[topic] || []).slice(0, n)) { picked.push(q); used.add(q.id); }
+  }
+  if (picked.length < need) {
+    for (const q of shuffle(pool)) { if (picked.length >= need) break; if (!used.has(q.id)) { picked.push(q); used.add(q.id); } }
+  }
+  return picked;
+}
 app.post("/api/v1/sessions", async c => {
   const body:any = await c.req.json().catch(()=>null);
   const name = String(body?.participant_name||"").trim(); const category = body?.exam_type || "all"; const mode = body?.mode;
@@ -228,7 +251,12 @@ app.post("/api/v1/sessions", async c => {
   for(const q of available){ if(byCat[q.category]) byCat[q.category].push(q); }
   const totalAvail = category==="all" ? available.length : (byCat[category]?.length||0);
   let selected:any[]=[];
-  if(category==="all"){
+  const fullNeed = (cat:string)=>Object.values(FULL_COMPOSITION[cat]||{}).reduce((a,b)=>a+b,0);
+  const isFullSim = mode==="simulation" && ((category==="all"&&count===110) || (category!=="all"&&count===fullNeed(category)));
+  if(isFullSim){
+    if(category==="all"){ for(const cat of ["TWK","TIU","TKP"]) selected.push(...pickStratified(byCat[cat],cat)); }
+    else selected = pickStratified(byCat[category]||[],category);
+  } else if(category==="all"){
     const weights:Record<string,number>={TWK:30,TIU:35,TKP:45};
     const alloc:Record<string,number>={TWK:0,TIU:0,TKP:0};
     let assigned=0;
