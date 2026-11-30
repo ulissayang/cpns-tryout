@@ -286,8 +286,47 @@ app.post("/api/v1/sessions/history", async c => {
   const sr = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions?participant_id=eq.${prows[0].id}&select=id,mode,status,started_at,submitted_at,exam_results(total_score,category_scores_json,correct_count,wrong_count,unanswered_count)&order=started_at.desc&limit=50`,{headers:sbHeaders(c.env)});
   const srows:any[] = (await sr.json().catch(()=>[])) as any[];
   if (!sr.ok) return c.json({error:{message:"Gagal memuat riwayat."}},500);
-  const sessions = srows.map((s:any)=>({id:s.id,mode:s.mode,status:s.status,started_at:s.started_at,submitted_at:s.submitted_at,total_score:s.exam_results?.[0]?.total_score ?? s.exam_results?.total_score ?? null,category_scores:s.exam_results?.[0]?.category_scores_json ?? s.exam_results?.category_scores_json ?? null,correct_count:s.exam_results?.[0]?.correct_count ?? s.exam_results?.correct_count ?? null}));
-  return c.json({data:{name:prows[0].display_name,sessions}});
+  const sessions = srows.map((s:any)=>({id:s.id,mode:s.mode,status:s.status,started_at:s.started_at,submitted_at:s.submitted_at,total_score:s.exam_results?.[0]?.total_score ?? s.exam_results?.total_score ?? null,category_scores:s.exam_results?.[0]?.category_scores_json ?? s.exam_results?.category_scores_json ?? null,correct_count:s.exam_results?.[0]?.correct_count ?? s.exam_results?.correct_count ?? null,question_count:null as number|null}));
+  // Agregat progres dari detail hasil (tidak mengembalikan result_json mentah).
+  const submittedIds = sessions.filter((s:any)=>s.status==="submitted").map((s:any)=>s.id);
+  const perCat: Record<string,any> = { TWK:{answered:0,correct:0,total:0,score_sum:0,sessions:0}, TIU:{answered:0,correct:0,total:0,score_sum:0,sessions:0}, TKP:{answered:0,correct:0,total:0,score_sum:0,sessions:0} };
+  const FULL: Record<string,number> = { TWK:30, TIU:35, TKP:45 }; const AMBANG: Record<string,number> = { TWK:65, TIU:80, TKP:166 };
+  const thresholdPassed: Record<string,boolean> = { TWK:false, TIU:false, TKP:false };
+  const topicMap = new Map<string,{wrong:number,answered:number}>();
+  if (submittedIds.length) {
+    const rr = await sb(c.env, `exam_results?session_id=in.(${submittedIds.join(",")})&select=session_id,result_json`);
+    if (rr.ok && Array.isArray(rr.data)) {
+      const bySession = new Map(rr.data.map((r:any)=>[r.session_id, r.result_json?.details||[]]));
+      for (const s of sessions) {
+        const details:any[] = bySession.get(s.id) || [];
+        if (!details.length) continue;
+        s.question_count = details.length;
+        const catCount: Record<string,number> = {};
+        for (const d of details) {
+          const cat = d.category; if (!perCat[cat]) continue;
+          catCount[cat]=(catCount[cat]||0)+1;
+          perCat[cat].total++;
+          const answered = !!d.selected_option_label;
+          const isCorrect = cat==="TKP" ? d.score===5 : (answered && d.selected_option_label===d.correct_option_label);
+          if (answered) perCat[cat].answered++;
+          if (isCorrect) perCat[cat].correct++;
+          if (answered && d.topic) {
+            const tm = topicMap.get(d.topic) || {wrong:0,answered:0};
+            tm.answered++; if (!isCorrect) tm.wrong++;
+            topicMap.set(d.topic, tm);
+          }
+        }
+        for (const cat of Object.keys(catCount)) {
+          perCat[cat].sessions++;
+          perCat[cat].score_sum += Number(s.category_scores?.[cat]||0);
+          if (catCount[cat]===FULL[cat] && Number(s.category_scores?.[cat]||0) >= AMBANG[cat]) thresholdPassed[cat]=true;
+        }
+      }
+    }
+  }
+  const weakestTopics = [...topicMap.entries()].filter(([,v])=>v.wrong>0).sort((a,b)=>b[1].wrong-a[1].wrong).slice(0,5).map(([topic,v])=>({topic,wrong:v.wrong,answered:v.answered}));
+  const stats = { per_category: perCat, threshold_passed: thresholdPassed, weakest_topics: weakestTopics };
+  return c.json({data:{name:prows[0].display_name,sessions,stats}});
 });
 app.post("/api/v1/sessions/history/open", async c => {
   const body:any = await readJson(c);
@@ -346,7 +385,7 @@ app.post("/api/v1/sessions/:id/submit", async c => {
   const qr=await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_session_questions?session_id=eq.${session.id}&select=question_id,sequence_no,question_snapshot_json&order=sequence_no.asc`,{headers:sbHeaders(c.env)}); const questions:any[]=await qr.json();
   const ar=await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_answers?session_id=eq.${session.id}&select=question_id,selected_option_label,answered_at`,{headers:sbHeaders(c.env)}); const answers:any[]=await ar.json(); const answerMap=new Map(answers.map(a=>[a.question_id,a.selected_option_label]));
   let total=0,correct=0,wrong=0,unanswered=0;const cats:any={TWK:0,TIU:0,TKP:0};const detail:any[]=[];
-  for(const row of questions){const q:any=row.question_snapshot_json;const selected=answerMap.get(row.question_id);const option=(q.options||[]).find((o:any)=>o.option_label===selected);let score=0;if(!selected)unanswered++;else if(q.category==="TKP"){score=Number(option?.score||0);}else if(selected===q.correct_option_label){score=5;correct++;}else wrong++;total+=score;cats[q.category]=(cats[q.category]||0)+score;detail.push({question_id:row.question_id,sequence_no:row.sequence_no,question_text:q.question_text,media:q.media||[],options:q.options,selected_option_label:selected||null,correct_option_label:q.correct_option_label,score,explanation:q.explanation,tips:q.tips,category:q.category});}
+  for(const row of questions){const q:any=row.question_snapshot_json;const selected=answerMap.get(row.question_id);const option=(q.options||[]).find((o:any)=>o.option_label===selected);let score=0;if(!selected)unanswered++;else if(q.category==="TKP"){score=Number(option?.score||0);}else if(selected===q.correct_option_label){score=5;correct++;}else wrong++;total+=score;cats[q.category]=(cats[q.category]||0)+score;detail.push({question_id:row.question_id,sequence_no:row.sequence_no,question_text:q.question_text,media:q.media||[],options:q.options,selected_option_label:selected||null,correct_option_label:q.correct_option_label,score,explanation:q.explanation,tips:q.tips,category:q.category,topic:q.topic||null});}
   const lastAns=answers.reduce((m:number,a:any)=>{const ts=a.answered_at?new Date(a.answered_at).getTime():0;return ts>m?ts:m;},0); const endTs=session.mode==="practice"&&lastAns?lastAns:Date.now(); const duration=Math.max(0,Math.floor((endTs-new Date(session.started_at).getTime())/1000));
   const result={total_score:total,category_scores_json:cats,correct_count:correct,wrong_count:wrong,unanswered_count:unanswered,duration_seconds:duration,result_json:{details:detail}};
   const rr=await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_results`,{method:"POST",headers:{...sbHeaders(c.env),Prefer:"return=representation"},body:JSON.stringify({session_id:session.id,...result})});const results:any[]=(await rr.json().catch(()=>[])) as any[];if(!rr.ok){const ex=await existingResult(); if(ex) return c.json({data:ex}); return err(c,500,"Gagal menyimpan hasil ujian.");}
