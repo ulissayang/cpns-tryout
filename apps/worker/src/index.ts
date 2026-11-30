@@ -219,17 +219,22 @@ const FULL_COMPOSITION: Record<string, Record<string, number>> = {
   TKP: { "Pelayanan Publik": 8, "Jejaring Kerja": 8, "Profesionalisme": 8, "Sosial Budaya": 7, "Adaptasi TIK": 7, "Anti Radikalisme": 7 }
 };
 const TOPIC_GROUP: Record<string, string> = { "Figural Rotasi dan Cermin": "Figural Serial", "Figural Pola Berbeda": "Figural Serial" };
-function pickStratified(pool: any[], cat: string): any[] {
+function shuffleFresh(pool: any[], seen: Set<string>): any[] {
+  const fresh = pool.filter(q => !seen.has(q.id));
+  const old = pool.filter(q => seen.has(q.id));
+  return [...shuffle(fresh), ...shuffle(old)];
+}
+function pickStratified(pool: any[], cat: string, seen: Set<string>): any[] {
   const spec = FULL_COMPOSITION[cat];
   const need = Object.values(spec).reduce((a, b) => a + b, 0);
   const byTopic: Record<string, any[]> = {};
   for (const q of pool) { const g = TOPIC_GROUP[q.topic] || q.topic || ""; (byTopic[g] ||= []).push(q); }
   const picked: any[] = []; const used = new Set<string>();
   for (const [topic, n] of Object.entries(spec)) {
-    for (const q of shuffle(byTopic[topic] || []).slice(0, n)) { picked.push(q); used.add(q.id); }
+    for (const q of shuffleFresh(byTopic[topic] || [], seen).slice(0, n)) { picked.push(q); used.add(q.id); }
   }
   if (picked.length < need) {
-    for (const q of shuffle(pool)) { if (picked.length >= need) break; if (!used.has(q.id)) { picked.push(q); used.add(q.id); } }
+    for (const q of shuffleFresh(pool, seen)) { if (picked.length >= need) break; if (!used.has(q.id)) { picked.push(q); used.add(q.id); } }
   }
   return picked;
 }
@@ -245,6 +250,21 @@ app.post("/api/v1/sessions", async c => {
   const pCodeRaw = String(body?.participant_code||"").trim();
   const pCodeNormPre = normalizeCode(pCodeRaw);
   if (pCodeRaw && pCodeNormPre.length < 8) return err(c,400,"Kode peserta minimal 8 karakter huruf/angka. Kosongkan untuk dibuatkan otomatis.","CODE_TOO_SHORT");
+  // Soal dari sesi terakhir peserta yang sama ditaruh paling belakang antrean acak,
+  // supaya sesi berikutnya berisi soal berbeda sejauh stok memungkinkan.
+  const seenQ = new Set<string>();
+  if (pCodeNormPre.length >= 8) {
+    const existing = await findParticipant(c.env, name, pCodeNormPre);
+    if (existing) {
+      const lr = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions?participant_id=eq.${existing.id}&select=id&order=started_at.desc&limit=1`, { headers: sbHeaders(c.env) });
+      const lrows: any[] = (await lr.json().catch(() => [])) as any[];
+      if (lr.ok && lrows.length) {
+        const qr = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_session_questions?session_id=eq.${lrows[0].id}&select=question_id&limit=1000`, { headers: sbHeaders(c.env) });
+        const qrows: any[] = (await qr.json().catch(() => [])) as any[];
+        if (qr.ok) for (const r of qrows) seenQ.add(r.question_id);
+      }
+    }
+  }
   const available = await getPublishedQuestions(c.env);
   if (!available) return err(c,500,"Tidak dapat mengambil bank soal.");
   const byCat:Record<string,any[]>={TWK:[],TIU:[],TKP:[]};
@@ -254,8 +274,8 @@ app.post("/api/v1/sessions", async c => {
   const fullNeed = (cat:string)=>Object.values(FULL_COMPOSITION[cat]||{}).reduce((a,b)=>a+b,0);
   const isFullSim = mode==="simulation" && ((category==="all"&&count===110) || (category!=="all"&&count===fullNeed(category)));
   if(isFullSim){
-    if(category==="all"){ for(const cat of ["TWK","TIU","TKP"]) selected.push(...pickStratified(byCat[cat],cat)); }
-    else selected = pickStratified(byCat[category]||[],category);
+    if(category==="all"){ for(const cat of ["TWK","TIU","TKP"]) selected.push(...pickStratified(byCat[cat],cat,seenQ)); }
+    else selected = pickStratified(byCat[category]||[],category,seenQ);
   } else if(category==="all"){
     const weights:Record<string,number>={TWK:30,TIU:35,TKP:45};
     const alloc:Record<string,number>={TWK:0,TIU:0,TKP:0};
@@ -263,9 +283,9 @@ app.post("/api/v1/sessions", async c => {
     const fracs=["TWK","TIU","TKP"].map(cat=>{const raw=count*weights[cat]/110;const base=Math.floor(raw);alloc[cat]=Math.min(base,byCat[cat].length);assigned+=alloc[cat];return{cat,frac:raw-base};}).sort((a,b)=>b.frac-a.frac);
     let guard=0;
     while(assigned<count && guard<1000){ const cat=fracs[guard%3].cat; if(alloc[cat]<byCat[cat].length){alloc[cat]++;assigned++;} guard++; }
-    for(const cat of ["TWK","TIU","TKP"]) selected.push(...shuffle(byCat[cat]).slice(0,alloc[cat]));
+    for(const cat of ["TWK","TIU","TKP"]) selected.push(...shuffleFresh(byCat[cat],seenQ).slice(0,alloc[cat]));
   } else {
-    selected = shuffle(byCat[category]||[]).slice(0,count);
+    selected = shuffleFresh(byCat[category]||[],seenQ).slice(0,count);
   }
   if(selected.length<count) return c.json({error:{code:"NOT_ENOUGH_QUESTIONS",message:`Soal terbit tersedia ${totalAvail}, sedangkan ${count} dibutuhkan.`}},409);
   // Identitas peserta tetap: nama + kode peserta. Kode sama = peserta yang sama lintas sesi.
