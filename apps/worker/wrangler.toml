@@ -20,3 +20,7 @@ queue = "cpns-pdf-jobs"
 max_batch_size = 1
 max_retries = 5
 dead_letter_queue = "cpns-pdf-jobs-dlq"
+
+[[kv_namespaces]]
+binding = "SITE_STATS"
+id = "70961c9adfd34b5b996f095b4523b230"

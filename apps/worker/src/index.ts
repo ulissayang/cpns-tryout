@@ -4,6 +4,7 @@ import { cors } from "hono/cors";
 type Bindings = {
   APP_ENV: string;
   PDF_BUCKET: R2Bucket;
+  SITE_STATS: KVNamespace;
   PDF_QUEUE: Queue;
   SUPABASE_URL: string;
   SUPABASE_SECRET_KEY?: string;
@@ -170,14 +171,28 @@ async function adminAuth(c: any, next: any) {
 
 // CORS harus mengizinkan domain Pages yang benar-benar digunakan.
 // Jika origin tidak cocok, jangan mengirim Access-Control-Allow-Origin: null.
-const allowedOrigins = ["https://cpns-tryout.pages.dev", "http://localhost:5173"];
+const allowedOrigins = ["https://cpns-tryout.pages.dev", "https://ruang-formasi-cpns.pages.dev", "http://localhost:5173"];
 app.use("/api/*", cors({
-  origin: (origin) => (origin && (allowedOrigins.includes(origin) || /^https:\/\/[a-z0-9-]+\.cpns-tryout\.pages\.dev$/.test(origin)) ? origin : undefined),
+  origin: (origin) => (origin && (allowedOrigins.includes(origin) || /^https:\/\/[a-z0-9-]+\.(cpns-tryout|ruang-formasi-cpns)\.pages\.dev$/.test(origin)) ? origin : undefined),
   allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   allowHeaders: ["Content-Type", "Authorization", "apikey", "X-Participant-Token"],
   maxAge: 86400
 }));
 app.get("/api/v1/health", c => c.json({ ok: true, service: "cpns-tryout-api", env: c.env.APP_ENV }));
+app.post("/api/v1/stats/visit", async c => {
+  const body: any = await c.req.json().catch(() => null);
+  const site = body?.site;
+  if (!["tryout", "portal"].includes(site)) return err(c, 400, "Situs tidak valid.");
+  if (rateLimited(`visit:${clientIp(c)}:${site}`, 30, 60000)) return err(c, 429, "Terlalu sering.");
+  const key = `visits:${site}`;
+  const cur = Number((await c.env.SITE_STATS.get(key)) || "0");
+  await c.env.SITE_STATS.put(key, String(cur + 1));
+  return c.json({ data: { site, visits: cur + 1 } });
+});
+app.get("/api/v1/stats/visits", async c => {
+  const [t, p] = await Promise.all([c.env.SITE_STATS.get("visits:tryout"), c.env.SITE_STATS.get("visits:portal")]);
+  return c.json({ data: { tryout: Number(t || "0"), portal: Number(p || "0") } });
+});
 app.get("/api/v1/meta/counts", async c => {
   const counts: Record<string, number> = { TWK: 0, TIU: 0, TKP: 0 };
   for (const cat of ["TWK", "TIU", "TKP"]) counts[cat] = await countRows(c.env, `questions?status=eq.published&category=eq.${cat}&select=id`);

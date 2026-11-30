@@ -374,3 +374,4 @@ button{cursor:pointer}
 .q-table{border-collapse:collapse;width:100%;font-size:var(--fs-sm);font-weight:400}
 .q-table th,.q-table td{border:1px solid var(--line);padding:6px 10px;text-align:left;white-space:nowrap}
 .q-table th{background:var(--teal-soft);color:var(--navy)}
+.visit-counts { display: block; margin-top: 4px; font-size: var(--fs-xs); color: var(--muted); }

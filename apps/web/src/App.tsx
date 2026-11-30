@@ -52,7 +52,7 @@ function Home() {
     </div></section>
     <section className="feature-band" id="fitur"><div className="wrap feature-inner"><div><div className="eyebrow light-eyebrow">BELAJAR LEBIH TERARAH</div><h2>Ujian bukan sekadar<br/>menjawab soal.</h2><p>Gunakan mode latihan untuk memahami konsep, atau simulasi untuk melatih manajemen waktu seperti ujian sesungguhnya.</p><Link className="btn btn-white" to="/mulai">Coba sekarang <ArrowRight size={16}/></Link></div><div className="feature-list"><Feature icon={<BookOpen/>} title="Pembahasan & trik" desc="Pahami alasan jawaban dan strategi pengerjaan."/><Feature icon={<Clock3/>} title="Timer simulasi" desc="Latih ketepatan dan kecepatan menjawab."/><Feature icon={<CheckCircle2/>} title="Simpan progres" desc="Lanjutkan sesi setelah halaman dimuat ulang." /></div></div></section>
     <section className="final-cta wrap"><div><h2>Mulai persiapanmu hari ini.</h2><p>Langkah kecil yang konsisten membawa hasil besar.</p></div><Link className="btn btn-primary" to="/mulai">Mulai Try Out <ArrowRight size={16}/></Link></section>
-  </main><footer className="footer"><div className="wrap"><Brand/><span>© 2026 ruangCPNS. Platform latihan mandiri by Ulax.</span></div></footer></div>;
+  </main><footer className="footer"><div className="wrap"><Brand/><span>© 2026 ruangCPNS. Platform latihan mandiri by Ulax.</span><VisitCounts/></div></footer></div>;
 }
 function CategoryCard({tag,title,desc,color,icon}:any) {
   return <div className="category-card"><div className={`category-icon ${color}`}>{icon}</div><span className="tag">{tag}</span><h3>{title}</h3><p>{desc}</p></div>;
@@ -304,7 +304,15 @@ function AdminGuard({children}: any){
   if(state==="denied")return <Navigate to="/admin/login" replace state={{from:location.pathname}}/>;
   return <>{children}</>;
 }
-export default function App(){
+export default 
+function VisitCounts(){
+  const [v,setV]=useState<any>(null);
+  useEffect(()=>{apiFetch("/api/v1/stats/visits").then(d=>setV(d?.data||null)).catch(()=>{});},[]);
+  if(!v)return null;
+  return <span className="visit-counts">Pengunjung — Ruang CPNS: {Number(v.tryout||0).toLocaleString("id-ID")} · Ruang Formasi CPNS: {Number(v.portal||0).toLocaleString("id-ID")}</span>;
+}
+function App(){
+  useEffect(()=>{try{const day=new Date().toISOString().slice(0,10);if(localStorage.getItem("cpns_visit_day")!==day){localStorage.setItem("cpns_visit_day",day);fetch(`${api}/api/v1/stats/visit`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({site:"tryout"})}).catch(()=>{});}}catch{}},[]);
   useEffect(()=>{const check=async()=>{if(location.pathname.startsWith("/admin"))return;try{const r=await fetch("/version.json",{cache:"no-store"});if(!r.ok)return;const d=await r.json();if(d.build&&d.build!==__BUILD_ID__&&!sessionStorage.getItem("cpns_reloaded_"+d.build)){sessionStorage.setItem("cpns_reloaded_"+d.build,"1");location.reload();}}catch{}};check();const onVis=()=>{if(document.visibilityState==="visible")check();};document.addEventListener("visibilitychange",onVis);window.addEventListener("focus",check);return ()=>{document.removeEventListener("visibilitychange",onVis);window.removeEventListener("focus",check);};},[]);
   return <Routes><Route path="/" element={<Home/>}/><Route path="/mulai" element={<Start/>}/><Route path="/pulihkan-sesi" element={<RecoverSession/>}/><Route path="/riwayat" element={<History/>}/><Route path="/ujian/:sessionId" element={<Exam/>}/><Route path="/hasil/:sessionId" element={<Result/>}/><Route path="/admin/login" element={<AdminLogin/>}/><Route path="/admin" element={<Navigate to="/admin/dashboard" replace/>}/>
   <Route path="/admin/dashboard" element={<AdminGuard><AdminDashboard/></AdminGuard>}/><Route path="/admin/questions" element={<AdminGuard><AdminQuestions/></AdminGuard>}/><Route path="/admin/pdf" element={<AdminGuard><PdfAdmin/></AdminGuard>}/><Route path="/admin/participants" element={<AdminGuard><AdminParticipants/></AdminGuard>}/><Route path="/admin/rankings" element={<AdminGuard><AdminRankings/></AdminGuard>}/><Route path="/admin/settings" element={<AdminGuard><AdminSettings/></AdminGuard>}/><Route path="*" element={<Navigate to="/" replace/>}/></Routes>;
