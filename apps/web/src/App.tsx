@@ -3,7 +3,7 @@ import { Link, Navigate, Route, Routes, useNavigate, useParams, useLocation } fr
 import {
   ArrowRight, BookOpen, CheckCircle2, Clock3, FileText, Gauge, GraduationCap,
   LayoutDashboard, LogOut, Menu, ShieldCheck, UploadCloud, Users, X, Target,
-  ChevronLeft, ChevronRight, Flag, Sparkles, Settings, Search
+  ChevronLeft, ChevronRight, Flag, Sparkles, Settings, Search, Trophy
 } from "lucide-react";
 import { getSavedName } from "./lib/demo";
 import { api, apiFetch, adminFetch, publishQuestion, readFileText, safeParse, saveActiveSession, loadActiveSession, sessionCred, fmtDate, statusLabel } from "./lib/api";
@@ -204,7 +204,7 @@ async function login(e: any) {
 function AdminLayout({children}:any) {
   const [open,setOpen]=useState(false); const nav=useNavigate();
   async function logout(){ const {supabase}=await import("./lib/supabase"); if(supabase) await supabase.auth.signOut(); nav("/admin/login",{replace:true}); }
-  const links=[["/admin/dashboard","Dashboard",<LayoutDashboard/>],["/admin/questions","Bank soal",<BookOpen/>],["/admin/pdf","Impor PDF",<UploadCloud/>],["/admin/participants","Peserta",<Users/>],["/admin/settings","Pengaturan",<Settings/>]];
+  const links=[["/admin/dashboard","Dashboard",<LayoutDashboard/>],["/admin/questions","Bank soal",<BookOpen/>],["/admin/pdf","Impor PDF",<UploadCloud/>],["/admin/participants","Peserta",<Users/>],["/admin/rankings","Peringkat",<Trophy/>],["/admin/settings","Pengaturan",<Settings/>]];
   return <div className="admin-shell"><aside className={`admin-sidebar ${open?"open":""}`}><Brand/><div className="admin-label">MENU UTAMA</div>{links.map(([to,label,icon]:any)=><Link key={to} to={to} onClick={()=>setOpen(false)} className="admin-nav">{icon}{label}</Link>)}<div className="sidebar-bottom"><button type="button" className="admin-nav" onClick={logout}><LogOut/>Keluar dari admin</button><Link to="/" className="admin-nav">Kembali ke website</Link></div></aside><main className="admin-main"><header className="admin-top"><button className="mobile-menu" onClick={()=>setOpen(!open)}><Menu/></button><span>Administrator / <b>Overview</b></span><span className="admin-avatar">A</span></header>{children}</main></div>;
 }
 function AdminDashboard() {
@@ -250,6 +250,13 @@ function AdminParticipants(){
   useEffect(()=>{load();},[]);
   return <AdminLayout><div className="admin-content"><div className="admin-welcome"><div><div className="eyebrow">MANAJEMEN</div><h1>Peserta</h1><p>Daftar sesi peserta dan hasil terakhir (100 sesi terbaru).</p></div><button className="btn btn-light" onClick={load}>Muat ulang</button></div><div className="admin-panel">{error&&<p className="error-text">{error}</p>}{delMsg&&<p className="success-text">{delMsg}</p>}{loading?<p>Memuat...</p>:rows.length?rows.map((s:any)=><div className="review-card" key={s.id}><span className="question-category">{s.mode==="simulation"?"Simulasi":"Latihan"} · {statusLabel(s.status)}</span><h3>{s.name}</h3><p>Mulai: {fmtDate(s.started_at)}{s.submitted_at?` · Selesai: ${fmtDate(s.submitted_at)}`:""}</p>{s.total_score!=null&&<p>Nilai: <b>{s.total_score}</b> · Benar {s.correct_count} · Salah {s.wrong_count} · Kosong {s.unanswered_count}</p>}<button className="btn btn-light" onClick={()=>deleteParticipant(s)}>Hapus peserta</button></div>):<EmptyState icon={<Users/>} title="Belum ada peserta" desc="Sesi yang dibuat peserta akan tampil di sini."/>}</div>{confirmModal}</div></AdminLayout>;
 }
+function AdminRankings(){
+  const [scope,setScope]=useState("all"); const [rows,setRows]=useState<any[]>([]); const [loading,setLoading]=useState(true); const [error,setError]=useState("");
+  const scopes:any=[["all","Gabungan 110"],["TWK","TWK 30"],["TIU","TIU 35"],["TKP","TKP 45"]];
+  async function load(sc:string){setLoading(true);setError("");try{setRows(await adminFetch(`/api/v1/admin/rankings?scope=${sc}`)||[]);}catch(e:any){setError(e.message);}finally{setLoading(false);}}
+  useEffect(()=>{load(scope);},[scope]);
+  return <AdminLayout><div className="admin-content"><div className="admin-welcome"><div><div className="eyebrow">MANAJEMEN</div><h1>Peringkat peserta</h1><p>Hanya simulasi penuh (Gabungan 110 soal, atau per kategori TWK 30 / TIU 35 / TKP 45). Ditampilkan nilai terbaik per peserta, 50 teratas.</p></div><button className="btn btn-light" onClick={()=>load(scope)}>Muat ulang</button></div><div className="admin-panel">{error&&<p className="error-text">{error}</p>}<div className="filter-row">{scopes.map(([v,l]:any)=><button key={v} type="button" className={`filter-chip ${scope===v?"active":""}`} onClick={()=>setScope(v)}>{l}</button>)}</div>{loading?<p>Memuat...</p>:rows.length?rows.map((r:any)=><div className="review-card" key={r.participant_id}><span className="question-category">Peringkat #{r.rank}</span><h3>{r.name}</h3><p>Nilai: <b>{r.score}</b> · Benar {r.correct} · Salah {r.wrong} · Kosong {r.unanswered}</p><p>Selesai: {fmtDate(r.submitted_at)}</p></div>):<EmptyState icon={<Trophy/>} title="Belum ada peringkat" desc="Belum ada peserta yang menyelesaikan simulasi penuh pada kategori ini."/>}</div></div></AdminLayout>;
+}
 function AdminSettings(){
   const [stats,setStats]=useState<any>(null); const [health,setHealth]=useState(""); const [error,setError]=useState("");
   useEffect(()=>{(async()=>{try{await apiFetch(`/api/v1/health`);setHealth("API aktif");}catch{setHealth("API tidak terjangkau");}try{setStats(await adminFetch(`/api/v1/admin/stats`));}catch(e:any){setError(e.message);}})();},[]);
@@ -274,5 +281,5 @@ function AdminGuard({children}: any){
 export default function App(){
   useEffect(()=>{const check=async()=>{if(location.pathname.startsWith("/admin"))return;try{const r=await fetch("/version.json",{cache:"no-store"});if(!r.ok)return;const d=await r.json();if(d.build&&d.build!==__BUILD_ID__&&!sessionStorage.getItem("cpns_reloaded_"+d.build)){sessionStorage.setItem("cpns_reloaded_"+d.build,"1");location.reload();}}catch{}};check();const onVis=()=>{if(document.visibilityState==="visible")check();};document.addEventListener("visibilitychange",onVis);window.addEventListener("focus",check);return ()=>{document.removeEventListener("visibilitychange",onVis);window.removeEventListener("focus",check);};},[]);
   return <Routes><Route path="/" element={<Home/>}/><Route path="/mulai" element={<Start/>}/><Route path="/pulihkan-sesi" element={<RecoverSession/>}/><Route path="/riwayat" element={<History/>}/><Route path="/ujian/:sessionId" element={<Exam/>}/><Route path="/hasil/:sessionId" element={<Result/>}/><Route path="/admin/login" element={<AdminLogin/>}/><Route path="/admin" element={<Navigate to="/admin/dashboard" replace/>}/>
-  <Route path="/admin/dashboard" element={<AdminGuard><AdminDashboard/></AdminGuard>}/><Route path="/admin/questions" element={<AdminGuard><AdminQuestions/></AdminGuard>}/><Route path="/admin/pdf" element={<AdminGuard><PdfAdmin/></AdminGuard>}/><Route path="/admin/participants" element={<AdminGuard><AdminParticipants/></AdminGuard>}/><Route path="/admin/settings" element={<AdminGuard><AdminSettings/></AdminGuard>}/><Route path="*" element={<Navigate to="/" replace/>}/></Routes>;
+  <Route path="/admin/dashboard" element={<AdminGuard><AdminDashboard/></AdminGuard>}/><Route path="/admin/questions" element={<AdminGuard><AdminQuestions/></AdminGuard>}/><Route path="/admin/pdf" element={<AdminGuard><PdfAdmin/></AdminGuard>}/><Route path="/admin/participants" element={<AdminGuard><AdminParticipants/></AdminGuard>}/><Route path="/admin/rankings" element={<AdminGuard><AdminRankings/></AdminGuard>}/><Route path="/admin/settings" element={<AdminGuard><AdminSettings/></AdminGuard>}/><Route path="*" element={<Navigate to="/" replace/>}/></Routes>;
 }

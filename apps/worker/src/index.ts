@@ -589,6 +589,24 @@ app.get("/api/v1/admin/participants", adminAuth, async c => {
   }));
   return c.json({ data });
 });
+app.get("/api/v1/admin/rankings", adminAuth, async c => {
+  const scope = c.req.query("scope") || "all";
+  const spec: any = ({ all: { exam_type: "all", count: 110 }, TWK: { exam_type: "TWK", count: 30 }, TIU: { exam_type: "TIU", count: 35 }, TKP: { exam_type: "TKP", count: 45 } } as any)[scope];
+  if (!spec) return c.json({ error: { message: "Scope tidak valid." } }, 400);
+  const r = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions?select=id,participant_id,submitted_at,participants(display_name),exam_results(total_score,correct_count,wrong_count,unanswered_count,category_scores_json)&mode=eq.simulation&exam_type=eq.${spec.exam_type}&question_count=eq.${spec.count}&status=eq.submitted&limit=1000`, { headers: sbHeaders(c.env) });
+  const rows: any = await r.json();
+  if (!r.ok) return c.json({ error: { message: "Gagal memuat peringkat." } }, 500);
+  const best = new Map<string, any>();
+  for (const s of rows as any[]) {
+    const res = Array.isArray(s.exam_results) ? s.exam_results[0] : s.exam_results;
+    if (!res || res.total_score == null) continue;
+    const score = Number(res.total_score);
+    const cur = best.get(s.participant_id);
+    if (!cur || score > cur.score) best.set(s.participant_id, { participant_id: s.participant_id, name: s.participants?.display_name || "-", score, correct: res.correct_count, wrong: res.wrong_count, unanswered: res.unanswered_count, category_scores: res.category_scores_json, submitted_at: s.submitted_at, session_id: s.id });
+  }
+  const data = [...best.values()].sort((a, b) => b.score - a.score).slice(0, 50).map((x, i) => ({ rank: i + 1, ...x }));
+  return c.json({ data });
+});
 app.post("/api/v1/admin/questions/bulk-delete-texts", adminAuth, async c => {
   bustPubCache();
   const body:any = await c.req.json().catch(()=>null);
