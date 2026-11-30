@@ -1,7 +1,6 @@
-@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap');
 /* Design tokens — satu-satunya sumber warna, radius, dan ukuran huruf. Semua komponen memakai token ini. */
 :root{--navy:#12344a;--ink:#243f51;--body:#526876;--muted:#87959d;--faint:#a4b2b8;--teal:#168895;--teal-dark:#137b88;--teal-soft:#e9f6f5;--green:#187b70;--green-soft:#dff2ed;--amber:#a85e37;--amber-soft:#fff2e9;--red:#b34444;--red-soft:#fff0f0;--line:#e4ecef;--bg:#f5f8fa;--card:#ffffff;--blue:#3975a8;--blue-soft:#e9f2fb;--purple:#8168b5;--purple-soft:#f1edfb;--orange:#c17a38;--orange-soft:#fff2e7;--r-sm:8px;--r-md:12px;--r-lg:16px;--r-pill:999px;--fs-xs:11px;--fs-sm:12px;--fs-md:13px;--fs-base:14px;--fs-lg:17px}
-500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap');
 :root{font-family:'DM Sans',sans-serif;color:var(--navy);background:var(--bg);font-synthesis:none;text-rendering:optimizeLegibility}
 *{box-sizing:border-box}
 body{margin:0}
