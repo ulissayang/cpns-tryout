@@ -366,3 +366,11 @@ button{cursor:pointer}
 .guide-box h3{margin:0 0 8px;color:var(--navy);font-size:var(--fs-lg)}
 .guide-box ul{margin:0;padding-left:18px}
 .guide-box li{margin:5px 0;font-size:var(--fs-sm);color:var(--body);line-height:1.55}
+
+.question-text{font-size:var(--fs-lg);font-weight:600;color:var(--navy);line-height:1.55}
+.question-text.sm{font-size:var(--fs-md)}
+.question-text p{margin:0 0 8px}
+.q-table-wrap{overflow-x:auto;margin:10px 0}
+.q-table{border-collapse:collapse;width:100%;font-size:var(--fs-sm);font-weight:400}
+.q-table th,.q-table td{border:1px solid var(--line);padding:6px 10px;text-align:left;white-space:nowrap}
+.q-table th{background:var(--teal-soft);color:var(--navy)}
