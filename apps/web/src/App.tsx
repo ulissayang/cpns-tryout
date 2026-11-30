@@ -17,7 +17,7 @@ function PublicHeader() {
 function Home() {
   return <div className="public-shell"><PublicHeader/><main>
     <section className="hero wrap">
-      <div className="hero-copy"><div className="eyebrow"><span className="pulse"/> PLATFORM LATIHAN CPNS by Ulax 😉</div>
+      <div className="hero-copy"><div className="eyebrow"><span className="pulse"/> PLATFORM LATIHAN CPNS</div>
         <h1>Persiapkan diri.<br/><span>Raih hasil terbaik.</span></h1>
         <p>Latihan soal TWK, TIU, dan TKP dengan pengalaman try out yang terstruktur. Belajar dari pembahasan, ukur kemampuan, dan tingkatkan kesiapanmu.</p>
         <div className="hero-actions"><Link className="btn btn-primary" to="/mulai">Mulai Try Out <ArrowRight size={17}/></Link><Link className="btn btn-light" to="/pulihkan-sesi">Cek progres / Pulihkan sesi</Link><a className="btn btn-light" href="#kategori">Lihat kategori</a></div>
