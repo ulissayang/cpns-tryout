@@ -64,5 +64,5 @@ export function fmtDate(s: any, withYear = true): string {
 }
 
 export function statusLabel(s: string): string {
-  return s === "submitted" ? "Selesai" : s === "in_progress" ? "Berlangsung" : s;
+  return s === "submitted" ? "Selesai" : s === "in_progress" ? "Berlangsung" : s === "paused" ? "Dijeda" : s;
 }

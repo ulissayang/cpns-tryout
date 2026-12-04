@@ -221,6 +221,8 @@ async function participantSession(c: any, sessionId: string) {
 // Offload blob besar (snapshot soal sesi & hasil ujian) ke R2; database hanya menyimpan penunjuk {r2_key}. Fallback inline bila R2 gagal.
 const snapKey = (sid:string)=>`snapshots/${sid}.json`;
 const resKey = (sid:string)=>`results/${sid}.json`;
+const pauseKey = (sid:string)=>`pauses/${sid}.json`;
+async function getPause(env:any,sid:string){ const p:any=await r2GetJson(env,pauseKey(sid)); return p&&typeof p==="object"?p:null; }
 async function r2PutJson(env:any,key:string,obj:any){ try{ await env.PDF_BUCKET.put(key, JSON.stringify(obj), {httpMetadata:{contentType:"application/json"}}); return true; }catch(e){ console.error("r2_put_failed",key,String(e).slice(0,200)); return false; } }
 async function r2GetJson(env:any,key:string){ try{ const o=await env.PDF_BUCKET.get(key); if(!o) return null; return await o.json(); }catch(e){ console.error("r2_get_failed",key,String(e).slice(0,200)); return null; } }
 async function hydrateSnapshots(env:any, rows:any[]){ if(!rows?.length) return rows; const first=rows[0].question_snapshot_json; if(!first?.r2_key) return rows; const arr:any=await r2GetJson(env, first.r2_key); if(!Array.isArray(arr)) return rows; const byId=new Map(arr.map((s:any)=>[s.id,s])); return rows.map((r:any)=>({...r, question_snapshot_json: byId.get(r.question_id) || arr[(r.sequence_no||1)-1] || r.question_snapshot_json})); }
@@ -331,7 +333,7 @@ app.post("/api/v1/sessions", async c => {
     if (!cr.ok || !crows.length) return c.json({error:{message:"Gagal membuat peserta."}},500);
     participant = crows[0];
   }
-  const activeCount = await countRows(c.env, `exam_sessions?participant_id=eq.${participant.id}&status=eq.in_progress&select=id`);
+  const activeCount = await countRows(c.env, `exam_sessions?participant_id=eq.${participant.id}&status=in.(in_progress,paused)&select=id`);
   if(activeCount>=3) return err(c,429,"Kamu sudah punya 3 sesi yang belum selesai. Selesaikan atau pulihkan sesi yang ada dulu.","TOO_MANY_ACTIVE");
   const code = shortCode(); const recoveryToken = formatCode(code); const tokenHash = await sha256(code);
   const duration = mode === "simulation" ? Math.ceil(count * (100*60/110)) : 0;
@@ -431,24 +433,53 @@ app.get("/api/v1/sessions/:id", async c => {
   const a = await sb(c.env, `exam_answers?session_id=eq.${session.id}&select=question_id,selected_option_label`);
   if (!q.ok || !Array.isArray(q.data) || !a.ok || !Array.isArray(a.data)) return err(c,500,"Gagal memuat sesi ujian.");
   const qs:any[] = await hydrateSnapshots(c.env, q.data); const answers:any[] = a.data;
-  return c.json({data:{id:session.id,status:session.status,mode:session.mode,expires_at:session.expires_at,duration_seconds:session.duration_seconds,questions:qs.map((r:any)=>{const x=r.question_snapshot_json;return {id:x.id,category:x.category,topic:x.topic,text:x.question_text,media:x.media||[],options:(x.options||[]).map((o:any)=>({label:o.option_label,text:o.option_text}))}}),answers}});
+  let remainingSeconds:number|null=null;
+  if(session.status==="paused"){ const p=await getPause(c.env,session.id); remainingSeconds = p&&typeof p.remaining_seconds==="number" ? p.remaining_seconds : null; }
+  else if(session.mode==="simulation"&&session.expires_at){ remainingSeconds=Math.max(0,Math.floor((new Date(session.expires_at).getTime()-Date.now())/1000)); }
+  return c.json({data:{id:session.id,status:session.status,mode:session.mode,expires_at:session.expires_at,duration_seconds:session.duration_seconds,remaining_seconds:remainingSeconds,questions:qs.map((r:any)=>{const x=r.question_snapshot_json;return {id:x.id,category:x.category,topic:x.topic,text:x.question_text,media:x.media||[],options:(x.options||[]).map((o:any)=>({label:o.option_label,text:o.option_text}))}}),answers}});
 });
 app.put("/api/v1/sessions/:id/answers", async c => {
   const session = await participantSession(c,c.req.param("id")); if(!session) return c.json({error:{message:"Token peserta tidak valid."}},401);
-  if(session.status!=="in_progress") return c.json({error:{message:"Sesi sudah ditutup."}},409);
+  if(session.status!=="in_progress") return c.json({error:{message: session.status==="paused"?"Sesi sedang dijeda. Lanjutkan dulu untuk menjawab.":"Sesi sudah ditutup."}},409);
   if(session.mode==="simulation" && new Date(session.expires_at).getTime()<=Date.now()) return c.json({error:{message:"Waktu ujian sudah habis."}},410);
   const body:any=await c.req.json().catch(()=>null); if(!body?.question_id || !["A","B","C","D","E"].includes(body.selected_option_label)) return c.json({error:{message:"Jawaban tidak valid."}},400);
   const check=await sb(c.env, `exam_session_questions?session_id=eq.${session.id}&question_id=eq.${encodeURIComponent(body.question_id)}&select=question_snapshot_json`); if(!check.ok||!Array.isArray(check.data))return err(c,500,"Gagal memeriksa soal sesi."); if(!check.data.length)return err(c,403,"Soal bukan bagian dari sesi ini."); let snapOne:any=check.data[0].question_snapshot_json; if(snapOne?.r2_key){ const arr:any=await r2GetJson(c.env,snapOne.r2_key); snapOne=Array.isArray(arr)?arr.find((s:any)=>s.id===body.question_id):null; } const snapOpts:any[]=snapOne?.options||[]; if(!snapOpts.some((o:any)=>o.option_label===body.selected_option_label))return err(c,400,"Pilihan jawaban tidak tersedia untuk soal ini.");
   const r=await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_answers?on_conflict=session_id,question_id`,{method:"POST",headers:{...sbHeaders(c.env),Prefer:"resolution=merge-duplicates,return=representation"},body:JSON.stringify({session_id:session.id,question_id:body.question_id,selected_option_label:body.selected_option_label,answered_at:new Date().toISOString(),revision:1})});
   const data=await r.json(); return c.json({data},r.status as any);
 });
+app.post("/api/v1/sessions/:id/pause", async c => {
+  const session = await participantSession(c,c.req.param("id")); if(!session) return c.json({error:{message:"Token peserta tidak valid."}},401);
+  if(session.status==="paused"){ const p=await getPause(c.env,session.id); return c.json({data:{id:session.id,status:"paused",remaining_seconds:p?.remaining_seconds??null}}); }
+  if(session.status!=="in_progress") return c.json({error:{message:"Sesi sudah ditutup."}},409);
+  let remaining:number|null=null;
+  if(session.mode==="simulation"){ remaining=Math.floor((new Date(session.expires_at).getTime()-Date.now())/1000); if(remaining<=0) return c.json({error:{message:"Waktu ujian sudah habis."}},410); }
+  const prev=await getPause(c.env,session.id);
+  const stored=await r2PutJson(c.env, pauseKey(session.id), {remaining_seconds:remaining, paused_at:new Date().toISOString(), paused_total_seconds: prev?.paused_total_seconds||0});
+  if(!stored) return err(c,500,"Gagal menjeda sesi. Coba lagi.");
+  const lock=await sb(c.env, `exam_sessions?id=eq.${session.id}&status=eq.in_progress`, {method:"PATCH", headers:{Prefer:"return=representation"}, body:JSON.stringify({status:"paused"})});
+  if(!lock.ok||!Array.isArray(lock.data)||!lock.data.length) return err(c,409,"Sesi tidak dapat dijeda.");
+  return c.json({data:{id:session.id,status:"paused",remaining_seconds:remaining}});
+});
+app.post("/api/v1/sessions/:id/resume", async c => {
+  const session = await participantSession(c,c.req.param("id")); if(!session) return c.json({error:{message:"Token peserta tidak valid."}},401);
+  if(session.status==="in_progress") return c.json({data:{id:session.id,status:"in_progress",expires_at:session.expires_at,remaining_seconds: session.mode==="simulation"?Math.max(0,Math.floor((new Date(session.expires_at).getTime()-Date.now())/1000)):null}});
+  if(session.status!=="paused") return c.json({error:{message:"Sesi sudah ditutup."}},409);
+  const p=await getPause(c.env,session.id);
+  const pausedTotal=(p?.paused_total_seconds||0)+(p?.paused_at?Math.max(0,Math.floor((Date.now()-new Date(p.paused_at).getTime())/1000)):0);
+  let expires=session.expires_at, remaining:number|null=null;
+  if(session.mode==="simulation"){ remaining = p&&typeof p.remaining_seconds==="number" ? p.remaining_seconds : (session.duration_seconds||0); expires=new Date(Date.now()+(remaining as number)*1000).toISOString(); }
+  await r2PutJson(c.env, pauseKey(session.id), {remaining_seconds:null, paused_at:null, paused_total_seconds:pausedTotal});
+  const lock=await sb(c.env, `exam_sessions?id=eq.${session.id}&status=eq.paused`, {method:"PATCH", headers:{Prefer:"return=representation"}, body:JSON.stringify({status:"in_progress",expires_at:expires})});
+  if(!lock.ok||!Array.isArray(lock.data)||!lock.data.length) return err(c,409,"Sesi tidak dapat dilanjutkan.");
+  return c.json({data:{id:session.id,status:"in_progress",expires_at:expires,remaining_seconds:remaining}});
+});
 app.post("/api/v1/sessions/:id/submit", async c => {
   const session=await participantSession(c,c.req.param("id")); if(!session)return c.json({error:{message:"Token peserta tidak valid."}},401);
   const existingResult = async () => { const rr=await sb(c.env, `exam_results?session_id=eq.${session.id}&select=*`); const row = rr.ok && Array.isArray(rr.data) ? (rr.data[0]||null) : null; return row ? await hydrateResult(c.env,row) : null; };
-  if(session.status!=="in_progress"){const ex=await existingResult(); if(ex) return c.json({data:ex}); /* sesi tertutup tapi hasil belum tersimpan -> hitung ulang di bawah */ }
+  if(session.status!=="in_progress"&&session.status!=="paused"){const ex=await existingResult(); if(ex) return c.json({data:ex}); /* sesi tertutup tapi hasil belum tersimpan -> hitung ulang di bawah */ }
   else {
     // Kunci sesi dulu (guarded) agar jawaban baru tidak masuk di tengah penilaian dan submit ganda tidak balapan.
-    const lock = await sb(c.env, `exam_sessions?id=eq.${session.id}&status=eq.in_progress`, { method:"PATCH", headers:{Prefer:"return=representation"}, body:JSON.stringify({status:"submitted",submitted_at:new Date().toISOString()}) });
+    const lock = await sb(c.env, `exam_sessions?id=eq.${session.id}&status=in.(in_progress,paused)`, { method:"PATCH", headers:{Prefer:"return=representation"}, body:JSON.stringify({status:"submitted",submitted_at:new Date().toISOString()}) });
     if (!lock.ok) return err(c,500,"Gagal menutup sesi ujian.");
     if (!Array.isArray(lock.data) || !lock.data.length) { const ex=await existingResult(); if(ex) return c.json({data:ex}); }
   }
@@ -456,10 +487,10 @@ app.post("/api/v1/sessions/:id/submit", async c => {
   const ar=await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_answers?session_id=eq.${session.id}&select=question_id,selected_option_label,answered_at`,{headers:sbHeaders(c.env)}); const answers:any[]=await ar.json(); const answerMap=new Map(answers.map(a=>[a.question_id,a.selected_option_label]));
   let total=0,correct=0,wrong=0,unanswered=0;const cats:any={TWK:0,TIU:0,TKP:0};const detail:any[]=[];
   for(const row of questions){const q:any=row.question_snapshot_json;const selected=answerMap.get(row.question_id);const option=(q.options||[]).find((o:any)=>o.option_label===selected);let score=0;if(!selected)unanswered++;else if(q.category==="TKP"){score=Number(option?.score||0);if(score===5)correct++;else wrong++;}else if(selected===q.correct_option_label){score=5;correct++;}else wrong++;total+=score;cats[q.category]=(cats[q.category]||0)+score;detail.push({question_id:row.question_id,sequence_no:row.sequence_no,question_text:q.question_text,media:q.media||[],options:q.options,selected_option_label:selected||null,correct_option_label:q.correct_option_label,score,explanation:q.explanation,tips:q.tips,category:q.category,topic:q.topic||null});}
-  const lastAns=answers.reduce((m:number,a:any)=>{const ts=a.answered_at?new Date(a.answered_at).getTime():0;return ts>m?ts:m;},0); const endTs=session.mode==="practice"&&lastAns?lastAns:Date.now(); const duration=Math.max(0,Math.floor((endTs-new Date(session.started_at).getTime())/1000));
+  const lastAns=answers.reduce((m:number,a:any)=>{const ts=a.answered_at?new Date(a.answered_at).getTime():0;return ts>m?ts:m;},0); const pauseInfo=await getPause(c.env,session.id); let pausedTotal=pauseInfo?.paused_total_seconds||0; if(session.status==="paused"&&pauseInfo?.paused_at) pausedTotal+=Math.max(0,Math.floor((Date.now()-new Date(pauseInfo.paused_at).getTime())/1000)); let duration:number; if(session.mode==="simulation"){ const remainingNow = session.status==="paused" ? (typeof pauseInfo?.remaining_seconds==="number"?pauseInfo.remaining_seconds:0) : Math.max(0,Math.floor((new Date(session.expires_at).getTime()-Date.now())/1000)); duration=Math.max(0,(session.duration_seconds||0)-remainingNow); } else { const endTs=lastAns||Date.now(); duration=Math.max(0,Math.floor((endTs-new Date(session.started_at).getTime())/1000)-pausedTotal); }
   const resStored = await r2PutJson(c.env, resKey(session.id), {details:detail}); const result={total_score:total,category_scores_json:cats,correct_count:correct,wrong_count:wrong,unanswered_count:unanswered,duration_seconds:duration,result_json: resStored ? {r2_key:resKey(session.id),details:[]} : {details:detail}};
   const rr=await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_results`,{method:"POST",headers:{...sbHeaders(c.env),Prefer:"return=representation"},body:JSON.stringify({session_id:session.id,...result})});const results:any[]=(await rr.json().catch(()=>[])) as any[];if(!rr.ok){const ex=await existingResult(); if(ex) return c.json({data:ex}); return err(c,500,"Gagal menyimpan hasil ujian.");}
-  return c.json({data:{...results[0],result_json:{details:detail},answered_count:questions.length-unanswered}});
+  try{ await c.env.PDF_BUCKET.delete(pauseKey(session.id)); }catch{} return c.json({data:{...results[0],result_json:{details:detail},answered_count:questions.length-unanswered}});
 });
 app.get("/api/v1/sessions/:id/result", async c=>{const session=await participantSession(c,c.req.param("id"));if(!session)return c.json({error:{message:"Token peserta tidak valid."}},401);if(session.status!=="submitted"&&session.status!=="expired")return c.json({error:{message:"Ujian belum selesai."}},409);const r=await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_results?session_id=eq.${session.id}&select=*`,{headers:sbHeaders(c.env)});const rows:any[]=await r.json();return c.json({data: rows[0] ? await hydrateResult(c.env,rows[0]) : null});});
 app.get("/api/v1/admin/questions", adminAuth, async c => {
@@ -714,7 +745,7 @@ app.delete("/api/v1/admin/participants/:id", adminAuth, async c => {
   const sRows: any[] = (await sc.json().catch(()=>[])) as any[];
   // Hapus semua sesi dulu: exam_session_questions, exam_answers, exam_results ikut terhapus (cascade).
   const ds = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions?participant_id=eq.${encodeURIComponent(id)}`, { method: "DELETE", headers: sbHeaders(c.env) });
-  if (!ds.ok) return c.json({ error: { message: "Gagal menghapus sesi peserta." } }, 500); for (const sRow of (Array.isArray(sRows)?sRows:[])) { try{ await c.env.PDF_BUCKET.delete(snapKey(sRow.id)); }catch{} try{ await c.env.PDF_BUCKET.delete(resKey(sRow.id)); }catch{} }
+  if (!ds.ok) return c.json({ error: { message: "Gagal menghapus sesi peserta." } }, 500); for (const sRow of (Array.isArray(sRows)?sRows:[])) { try{ await c.env.PDF_BUCKET.delete(snapKey(sRow.id)); }catch{} try{ await c.env.PDF_BUCKET.delete(resKey(sRow.id)); }catch{} try{ await c.env.PDF_BUCKET.delete(pauseKey(sRow.id)); }catch{} }
   const dp = await fetch(`${c.env.SUPABASE_URL}/rest/v1/participants?id=eq.${encodeURIComponent(id)}`, { method: "DELETE", headers: sbHeaders(c.env) });
   if (!dp.ok) return c.json({ error: { message: "Sesi terhapus, tetapi data peserta gagal dihapus." } }, 500);
   return c.json({ data: { deleted: true, name: rows[0].display_name, sessions: Array.isArray(sRows) ? sRows.length : 0 } });
