@@ -199,6 +199,18 @@ app.get("/api/v1/meta/counts", async c => {
   return c.json({ data: { ...counts, total: counts.TWK + counts.TIU + counts.TKP } });
 });
 app.get("/api/v1/admin/me", adminAuth, c => c.json({ id: c.get("adminId"), email: c.get("adminEmail"), role: "admin" }));
+// Detail hasil sesi untuk admin (tanpa perlu kode peserta): dipakai halaman /admin/hasil/:id.
+app.get("/api/v1/admin/sessions/:id/result", adminAuth, async c => {
+  const id = c.req.param("id");
+  if (!isUuid(id)) return err(c,400,"ID sesi tidak valid.");
+  const sr = await sb(c.env, `exam_sessions?id=eq.${encodeURIComponent(id)}&select=id,mode,status,started_at,submitted_at,participants(display_name)`);
+  if (!sr.ok || !Array.isArray(sr.data) || !sr.data.length) return err(c,404,"Sesi tidak ditemukan.");
+  const s = sr.data[0];
+  const rr = await sb(c.env, `exam_results?session_id=eq.${encodeURIComponent(id)}&select=*`);
+  const row = rr.ok && Array.isArray(rr.data) ? (rr.data[0] || null) : null;
+  const result = row ? await hydrateResult(c.env, row) : null;
+  return c.json({ data: { session: { id: s.id, mode: s.mode, status: s.status, started_at: s.started_at, submitted_at: s.submitted_at, participant_name: s.participants?.display_name || "-" }, result } });
+});
 async function sha256(value: string) { const bytes = new TextEncoder().encode(value); const digest = await crypto.subtle.digest("SHA-256", bytes); return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2,"0")).join(""); }
 function randomToken() { const bytes = crypto.getRandomValues(new Uint8Array(32)); return btoa(String.fromCharCode(...bytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/g,""); }
 function shortCode(){const alphabet="ABCDEFGHJKMNPQRSTUVWXYZ23456789";const bytes=crypto.getRandomValues(new Uint8Array(8));let s="";for(const b of bytes)s+=alphabet[b%alphabet.length];return s;}
