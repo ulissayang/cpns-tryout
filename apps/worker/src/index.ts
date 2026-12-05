@@ -671,6 +671,14 @@ app.get("/api/v1/admin/stats", adminAuth, async c => {
   for (const cat of ["TWK", "TIU", "TKP"]) catCounts[cat] = await countRows(c.env, `questions?status=eq.published&category=eq.${cat}&select=id`);
   return c.json({ data: { questions, published, drafts, participants, sessions, submitted, pdf_sources: pdfSources, published_by_category: catCounts } });
 });
+app.post("/api/v1/admin/participants/:id/reset-code", adminAuth, async c => {
+  const id = c.req.param("id"); if(!isUuid(id)) return err(c,400,"ID peserta tidak valid.");
+  const pr = await sb(c.env, `participants?id=eq.${id}&select=id,display_name`); if(!pr.ok||!Array.isArray(pr.data)||!pr.data.length) return err(c,404,"Peserta tidak ditemukan.");
+  const gen = shortCode(); const hash = await sha256(gen);
+  const up = await sb(c.env, `participants?id=eq.${id}`, {method:"PATCH", headers:{Prefer:"return=representation"}, body:JSON.stringify({access_code_hash:hash})});
+  if(!up.ok||!Array.isArray(up.data)||!up.data.length) return err(c,500,"Gagal mereset kode peserta.");
+  return c.json({data:{name:pr.data[0].display_name, participant_code:formatCode(gen)}});
+});
 app.get("/api/v1/admin/participants", adminAuth, async c => {
   const r = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions?select=id,participant_id,mode,status,started_at,submitted_at,participants(display_name),exam_results(total_score,correct_count,wrong_count,unanswered_count)&order=started_at.desc&limit=100`, { headers: sbHeaders(c.env) });
   const rows: any = await r.json();
