@@ -244,10 +244,10 @@ async function hydrateResult(env:any, row:any){ if(row?.result_json?.r2_key){ co
 // jumlah per subtopik tidak diterbitkan resmi, ditetapkan di sini agar komposisi tiap simulasi sama).
 const FULL_COMPOSITION: Record<string, Record<string, number>> = {
   TWK: { "Nasionalisme": 6, "Integritas": 6, "Bela Negara": 6, "Empat Konsensus Kebangsaan": 6, "Bahasa Indonesia": 6 },
-  TIU: { "Verbal Analogi": 4, "Verbal Silogisme": 4, "Verbal Analitis": 4, "Numerik Berhitung": 4, "Deret Angka": 3, "Perbandingan Kuantitatif": 2, "Kecukupan Data": 2, "Analisis Tabel": 2, "Figural Serial": 4, "Figural Matriks": 3, "Figural Analogi": 3 },
+  TIU: { "Verbal Analogi": 4, "Verbal Silogisme": 4, "Verbal Analitis": 4, "Numerik Berhitung": 4, "Deret Angka": 3, "Perbandingan Kuantitatif": 2, "Kecukupan Data": 2, "Analisis Tabel": 2, "Figural Serial": 3, "Figural Rotasi dan Cermin": 1, "Figural Matriks": 3, "Figural Analogi": 3 },
   TKP: { "Pelayanan Publik": 8, "Jejaring Kerja": 8, "Profesionalisme": 8, "Sosial Budaya": 7, "Adaptasi TIK": 7, "Anti Radikalisme": 7 }
 };
-const TOPIC_GROUP: Record<string, string> = { "Figural Rotasi dan Cermin": "Figural Serial", "Figural Pola Berbeda": "Figural Serial", "Silogisme": "Verbal Silogisme", "Penalaran Analitis": "Verbal Analitis", "Numerik": "Numerik Berhitung" };
+const TOPIC_GROUP: Record<string, string> = { "Figural Pola Berbeda": "Figural Serial", "Silogisme": "Verbal Silogisme", "Penalaran Analitis": "Verbal Analitis", "Numerik": "Numerik Berhitung" };
 // Petakan label topik bebas di bank soal ke subtopik kanonis FULL_COMPOSITION,
 // agar soal berlabel varian (mis. "Figural — Matriks Dua Aturan") tetap mengisi kuota subtopiknya.
 function topicGroup(topic: string): string {
@@ -257,6 +257,7 @@ function topicGroup(topic: string): string {
   if (low.startsWith("figural")) {
     if (low.includes("matriks")) return "Figural Matriks";
     if (low.includes("analogi")) return "Figural Analogi";
+    if (low.includes("rotasi") || low.includes("cermin")) return "Figural Rotasi dan Cermin";
     return "Figural Serial";
   }
   if (low.startsWith("numerik")) {
