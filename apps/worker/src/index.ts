@@ -429,9 +429,12 @@ app.post("/api/v1/sessions/history", async c => {
   const participant = await findParticipant(c.env, name, norm);
   if (!participant) return err(c,404,"Peserta tidak ditemukan. Periksa nama dan kode peserta.");
   const prows = [participant];
-  const sr = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions?participant_id=eq.${prows[0].id}&select=id,mode,status,started_at,submitted_at,exam_results(total_score,category_scores_json,correct_count,wrong_count,unanswered_count)&order=started_at.desc&limit=50`,{headers:sbHeaders(c.env)});
-  const srows:any[] = (await sr.json().catch(()=>[])) as any[];
+  const histUrl = `${c.env.SUPABASE_URL}/rest/v1/exam_sessions?participant_id=eq.${prows[0].id}&select=id,mode,status,started_at,submitted_at,expires_at,duration_seconds,exam_results(total_score,category_scores_json,correct_count,wrong_count,unanswered_count)&order=started_at.desc&limit=50`;
+  const sr = await fetch(histUrl,{headers:sbHeaders(c.env)});
+  let srows:any[] = (await sr.json().catch(()=>[])) as any[];
   if (!sr.ok) return c.json({error:{message:"Gagal memuat riwayat."}},500);
+  const expiredRows = srows.filter(isExpiredSim);
+  if (expiredRows.length) { for (const es of expiredRows) await finalizeSession(c.env, es, {}); const sr2 = await fetch(histUrl,{headers:sbHeaders(c.env)}); if (sr2.ok) srows = (await sr2.json().catch(()=>srows)) as any[]; }
   const sessions = srows.map((s:any)=>({id:s.id,mode:s.mode,status:s.status,started_at:s.started_at,submitted_at:s.submitted_at,total_score:s.exam_results?.[0]?.total_score ?? s.exam_results?.total_score ?? null,category_scores:s.exam_results?.[0]?.category_scores_json ?? s.exam_results?.category_scores_json ?? null,correct_count:s.exam_results?.[0]?.correct_count ?? s.exam_results?.correct_count ?? null,question_count:null as number|null}));
   // Agregat progres dari detail hasil (tidak mengembalikan result_json mentah).
   const submittedIds = sessions.filter((s:any)=>s.status==="submitted").map((s:any)=>s.id);
@@ -483,10 +486,11 @@ app.post("/api/v1/sessions/history/open", async c => {
   if (rateLimited(`history-open:${clientIp(c)}:${name.toLowerCase()}`, 20)) return err(c,429,"Terlalu banyak percobaan. Tunggu sebentar lalu coba lagi.","RATE_LIMIT");
   const participant = await findParticipant(c.env, name, norm);
   if (!participant) return err(c,404,"Sesi tidak ditemukan. Periksa nama dan kode peserta.");
-  const sr = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions?id=eq.${encodeURIComponent(sessionId)}&participant_id=eq.${participant.id}&select=id,status,mode,expires_at,duration_seconds`,{headers:sbHeaders(c.env)});
+  const sr = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions?id=eq.${encodeURIComponent(sessionId)}&participant_id=eq.${participant.id}&select=id,status,mode,expires_at,duration_seconds,started_at`,{headers:sbHeaders(c.env)});
   const srows:any[] = (await sr.json().catch(()=>[])) as any[];
   if (!sr.ok || !srows.length) return err(c,404,"Sesi tidak ditemukan. Periksa nama dan kode peserta.");
   const session = srows[0];
+  if (isExpiredSim(session)) { await finalizeSession(c.env, session, {}); session.status = "submitted"; }
   const code = shortCode(); const tokenHash = await sha256(code);
   const ur = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions?id=eq.${encodeURIComponent(sessionId)}`,{method:"PATCH",headers:sbHeaders(c.env),body:JSON.stringify({recovery_token_hash:tokenHash})});
   if (!ur.ok) return c.json({error:{message:"Gagal membuka sesi."}},500);
@@ -498,11 +502,32 @@ app.post("/api/v1/sessions/recover", async c=>{
   let rows:any[]=[];let ok=false;
   for(const hash of [await sha256(norm), await sha256(token)]){const r=await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions?recovery_token_hash=eq.${hash}&select=id,participant_id,mode,status,expires_at,duration_seconds,started_at`,{headers:sbHeaders(c.env)});rows=await r.json();ok=r.ok;if(ok&&rows.length)break;}
   if(!ok||!rows.length)return err(c,404,"Sesi tidak ditemukan. Periksa nama dan kode pemulihan.");
-  const session=rows[0];const pr=await fetch(`${c.env.SUPABASE_URL}/rest/v1/participants?id=eq.${session.participant_id}&select=display_name`,{headers:sbHeaders(c.env)});const people:any[]=await pr.json();if(!people.length||people[0].display_name.trim().toLowerCase()!==name.toLowerCase())return err(c,404,"Sesi tidak ditemukan. Periksa nama dan kode pemulihan.");
+  const session=rows[0];if(isExpiredSim(session)){ await finalizeSession(c.env,session,{}); session.status="submitted"; }const pr=await fetch(`${c.env.SUPABASE_URL}/rest/v1/participants?id=eq.${session.participant_id}&select=display_name`,{headers:sbHeaders(c.env)});const people:any[]=await pr.json();if(!people.length||people[0].display_name.trim().toLowerCase()!==name.toLowerCase())return err(c,404,"Sesi tidak ditemukan. Periksa nama dan kode pemulihan.");
   return c.json({data:{id:session.id,name:people[0].display_name,mode:session.mode,status:session.status,expires_at:session.expires_at,duration_seconds:session.duration_seconds,recovery_token:norm.length===8?formatCode(norm):token}});
 });
+
+async function finalizeSession(env:any, session:any, qTimes:any={}): Promise<any|null> {
+  const existingResult = async () => { const rr=await sb(env, `exam_results?session_id=eq.${session.id}&select=*`); const row = rr.ok && Array.isArray(rr.data) ? (rr.data[0]||null) : null; return row ? await hydrateResult(env,row) : null; };
+  if(session.status!=="in_progress"&&session.status!=="paused"){ const ex=await existingResult(); if(ex) return ex; }
+  else {
+    const lock = await sb(env, `exam_sessions?id=eq.${session.id}&status=in.(in_progress,paused)`, { method:"PATCH", headers:{Prefer:"return=representation"}, body:JSON.stringify({status:"submitted",submitted_at:new Date().toISOString()}) });
+    if (!lock.ok) return null;
+    if (!Array.isArray(lock.data) || !lock.data.length) { const ex=await existingResult(); return ex; }
+  }
+  const qr=await fetch(`${env.SUPABASE_URL}/rest/v1/exam_session_questions?session_id=eq.${session.id}&select=question_id,sequence_no,question_snapshot_json&order=sequence_no.asc`,{headers:sbHeaders(env)}); const questions:any[]=await hydrateSnapshots(env, await qr.json());
+  const ar=await fetch(`${env.SUPABASE_URL}/rest/v1/exam_answers?session_id=eq.${session.id}&select=question_id,selected_option_label,answered_at`,{headers:sbHeaders(env)}); const answers:any[]=await ar.json(); const answerMap=new Map(answers.map((a:any)=>[a.question_id,a.selected_option_label]));
+  let total=0,correct=0,wrong=0,unanswered=0;const cats:any={TWK:0,TIU:0,TKP:0};const detail:any[]=[];
+  for(const row of questions){const q:any=row.question_snapshot_json;const selected=answerMap.get(row.question_id);const option=(q.options||[]).find((o:any)=>o.option_label===selected);let score=0;if(!selected)unanswered++;else if(q.category==="TKP"){score=Number(option?.score||0);if(score===5)correct++;else wrong++;}else if(selected===q.correct_option_label){score=5;correct++;}else wrong++;total+=score;cats[q.category]=(cats[q.category]||0)+score;detail.push({question_id:row.question_id,sequence_no:row.sequence_no,question_text:q.question_text,media:q.media||[],options:q.options,selected_option_label:selected||null,correct_option_label:q.correct_option_label,score,explanation:q.explanation,tips:q.tips,category:q.category,topic:q.topic||null,...(qTimes[row.question_id]!=null?{time_seconds:qTimes[row.question_id]}:{})});}
+  const lastAns=answers.reduce((m:number,a:any)=>{const ts=a.answered_at?new Date(a.answered_at).getTime():0;return ts>m?ts:m;},0); const pauseInfo=await getPause(env,session.id); let pausedTotal=pauseInfo?.paused_total_seconds||0; if(session.status==="paused"&&pauseInfo?.paused_at) pausedTotal+=Math.max(0,Math.floor((Date.now()-new Date(pauseInfo.paused_at).getTime())/1000)); let duration:number; if(session.mode==="simulation"){ const remainingNow = session.status==="paused" ? (typeof pauseInfo?.remaining_seconds==="number"?pauseInfo.remaining_seconds:0) : Math.max(0,Math.floor((new Date(session.expires_at).getTime()-Date.now())/1000)); duration=Math.max(0,(session.duration_seconds||0)-remainingNow); } else { const endTs=lastAns||Date.now(); duration=Math.max(0,Math.floor((endTs-new Date(session.started_at).getTime())/1000)-pausedTotal); }
+  const resStored = await r2PutJson(env, resKey(session.id), {details:detail,question_times:qTimes}); const result={total_score:total,category_scores_json:cats,correct_count:correct,wrong_count:wrong,unanswered_count:unanswered,duration_seconds:duration,result_json: resStored ? {r2_key:resKey(session.id),details:[]} : {details:detail,question_times:qTimes}};
+  const rr=await fetch(`${env.SUPABASE_URL}/rest/v1/exam_results`,{method:"POST",headers:{...sbHeaders(env),Prefer:"return=representation"},body:JSON.stringify({session_id:session.id,...result})});const results:any[]=(await rr.json().catch(()=>[])) as any[];if(!rr.ok){const ex=await existingResult(); if(ex) return ex; return null;}
+  try{ await env.PDF_BUCKET.delete(pauseKey(session.id)); }catch{} return {...results[0],result_json:{details:detail,question_times:qTimes},answered_count:questions.length-unanswered};
+}
+function isExpiredSim(s:any){ return s?.mode==="simulation" && s?.status==="in_progress" && !!s?.expires_at && new Date(s.expires_at).getTime()<=Date.now(); }
+async function sweepExpiredGlobal(env:any){ try{ const nowIso=encodeURIComponent(new Date().toISOString()); const r=await sb(env, `exam_sessions?mode=eq.simulation&status=eq.in_progress&expires_at=lt.${nowIso}&select=id,mode,status,expires_at,duration_seconds,started_at&limit=25`); if(r.ok&&Array.isArray(r.data)){ for(const s of r.data){ if(isExpiredSim(s)) await finalizeSession(env,s,{}); } } }catch(e){ console.error("sweep_expired_failed",String(e).slice(0,200)); } }
 app.get("/api/v1/sessions/:id", async c => {
   const session = await participantSession(c,c.req.param("id")); if(!session) return c.json({error:{message:"Sesi tidak ditemukan atau token pemulihan salah."}},401);
+  if(isExpiredSim(session)){ await finalizeSession(c.env,session,{}); session.status="submitted"; }
   const q = await sb(c.env, `exam_session_questions?session_id=eq.${session.id}&select=sequence_no,question_snapshot_json&order=sequence_no.asc`);
   const a = await sb(c.env, `exam_answers?session_id=eq.${session.id}&select=question_id,selected_option_label`);
   if (!q.ok || !Array.isArray(q.data) || !a.ok || !Array.isArray(a.data)) return err(c,500,"Gagal memuat sesi ujian.");
@@ -515,7 +540,7 @@ app.get("/api/v1/sessions/:id", async c => {
 app.put("/api/v1/sessions/:id/answers", async c => {
   const session = await participantSession(c,c.req.param("id")); if(!session) return c.json({error:{message:"Token peserta tidak valid."}},401);
   if(session.status!=="in_progress") return c.json({error:{message: session.status==="paused"?"Sesi sedang dijeda. Lanjutkan dulu untuk menjawab.":"Sesi sudah ditutup."}},409);
-  if(session.mode==="simulation" && new Date(session.expires_at).getTime()<=Date.now()) return c.json({error:{message:"Waktu ujian sudah habis."}},410);
+  if(isExpiredSim(session)){ await finalizeSession(c.env,session,{}); return c.json({error:{message:"Waktu ujian sudah habis. Jawabanmu sudah terkumpul otomatis."}},410); }
   const body:any=await c.req.json().catch(()=>null); if(!body?.question_id || !["A","B","C","D","E"].includes(body.selected_option_label)) return c.json({error:{message:"Jawaban tidak valid."}},400);
   const check=await sb(c.env, `exam_session_questions?session_id=eq.${session.id}&question_id=eq.${encodeURIComponent(body.question_id)}&select=question_snapshot_json`); if(!check.ok||!Array.isArray(check.data))return err(c,500,"Gagal memeriksa soal sesi."); if(!check.data.length)return err(c,403,"Soal bukan bagian dari sesi ini."); let snapOne:any=check.data[0].question_snapshot_json; if(snapOne?.r2_key){ const arr:any=await r2GetJson(c.env,snapOne.r2_key); snapOne=Array.isArray(arr)?arr.find((s:any)=>s.id===body.question_id):null; } const snapOpts:any[]=snapOne?.options||[]; if(!snapOpts.some((o:any)=>o.option_label===body.selected_option_label))return err(c,400,"Pilihan jawaban tidak tersedia untuk soal ini.");
   const r=await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_answers?on_conflict=session_id,question_id`,{method:"POST",headers:{...sbHeaders(c.env),Prefer:"resolution=merge-duplicates,return=representation"},body:JSON.stringify({session_id:session.id,question_id:body.question_id,selected_option_label:body.selected_option_label,answered_at:new Date().toISOString(),revision:1})});
@@ -549,24 +574,10 @@ app.post("/api/v1/sessions/:id/resume", async c => {
 });
 app.post("/api/v1/sessions/:id/submit", async c => {
   const session=await participantSession(c,c.req.param("id")); if(!session)return c.json({error:{message:"Token peserta tidak valid."}},401);
-  const existingResult = async () => { const rr=await sb(c.env, `exam_results?session_id=eq.${session.id}&select=*`); const row = rr.ok && Array.isArray(rr.data) ? (rr.data[0]||null) : null; return row ? await hydrateResult(c.env,row) : null; };
-  if(session.status!=="in_progress"&&session.status!=="paused"){const ex=await existingResult(); if(ex) return c.json({data:ex}); /* sesi tertutup tapi hasil belum tersimpan -> hitung ulang di bawah */ }
-  else {
-    // Kunci sesi dulu (guarded) agar jawaban baru tidak masuk di tengah penilaian dan submit ganda tidak balapan.
-    const lock = await sb(c.env, `exam_sessions?id=eq.${session.id}&status=in.(in_progress,paused)`, { method:"PATCH", headers:{Prefer:"return=representation"}, body:JSON.stringify({status:"submitted",submitted_at:new Date().toISOString()}) });
-    if (!lock.ok) return err(c,500,"Gagal menutup sesi ujian.");
-    if (!Array.isArray(lock.data) || !lock.data.length) { const ex=await existingResult(); if(ex) return c.json({data:ex}); }
-  }
-  // Waktu per soal (detik) dari klien — opsional, hasil lama tanpa field ini tetap valid.
   const submitBody:any=await c.req.json().catch(()=>({})); const rawTimes=(submitBody&&typeof submitBody.question_times==="object"&&submitBody.question_times)||{}; const qTimes:any={}; for(const [qid,v] of Object.entries(rawTimes)){ const n=Number(v); if(Number.isFinite(n)&&n>=0) qTimes[qid]=Math.min(86400,Math.round(n)); }
-  const qr=await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_session_questions?session_id=eq.${session.id}&select=question_id,sequence_no,question_snapshot_json&order=sequence_no.asc`,{headers:sbHeaders(c.env)}); const questions:any[]=await hydrateSnapshots(c.env, await qr.json());
-  const ar=await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_answers?session_id=eq.${session.id}&select=question_id,selected_option_label,answered_at`,{headers:sbHeaders(c.env)}); const answers:any[]=await ar.json(); const answerMap=new Map(answers.map(a=>[a.question_id,a.selected_option_label]));
-  let total=0,correct=0,wrong=0,unanswered=0;const cats:any={TWK:0,TIU:0,TKP:0};const detail:any[]=[];
-  for(const row of questions){const q:any=row.question_snapshot_json;const selected=answerMap.get(row.question_id);const option=(q.options||[]).find((o:any)=>o.option_label===selected);let score=0;if(!selected)unanswered++;else if(q.category==="TKP"){score=Number(option?.score||0);if(score===5)correct++;else wrong++;}else if(selected===q.correct_option_label){score=5;correct++;}else wrong++;total+=score;cats[q.category]=(cats[q.category]||0)+score;detail.push({question_id:row.question_id,sequence_no:row.sequence_no,question_text:q.question_text,media:q.media||[],options:q.options,selected_option_label:selected||null,correct_option_label:q.correct_option_label,score,explanation:q.explanation,tips:q.tips,category:q.category,topic:q.topic||null,...(qTimes[row.question_id]!=null?{time_seconds:qTimes[row.question_id]}:{})});}
-  const lastAns=answers.reduce((m:number,a:any)=>{const ts=a.answered_at?new Date(a.answered_at).getTime():0;return ts>m?ts:m;},0); const pauseInfo=await getPause(c.env,session.id); let pausedTotal=pauseInfo?.paused_total_seconds||0; if(session.status==="paused"&&pauseInfo?.paused_at) pausedTotal+=Math.max(0,Math.floor((Date.now()-new Date(pauseInfo.paused_at).getTime())/1000)); let duration:number; if(session.mode==="simulation"){ const remainingNow = session.status==="paused" ? (typeof pauseInfo?.remaining_seconds==="number"?pauseInfo.remaining_seconds:0) : Math.max(0,Math.floor((new Date(session.expires_at).getTime()-Date.now())/1000)); duration=Math.max(0,(session.duration_seconds||0)-remainingNow); } else { const endTs=lastAns||Date.now(); duration=Math.max(0,Math.floor((endTs-new Date(session.started_at).getTime())/1000)-pausedTotal); }
-  const resStored = await r2PutJson(c.env, resKey(session.id), {details:detail,question_times:qTimes}); const result={total_score:total,category_scores_json:cats,correct_count:correct,wrong_count:wrong,unanswered_count:unanswered,duration_seconds:duration,result_json: resStored ? {r2_key:resKey(session.id),details:[]} : {details:detail,question_times:qTimes}};
-  const rr=await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_results`,{method:"POST",headers:{...sbHeaders(c.env),Prefer:"return=representation"},body:JSON.stringify({session_id:session.id,...result})});const results:any[]=(await rr.json().catch(()=>[])) as any[];if(!rr.ok){const ex=await existingResult(); if(ex) return c.json({data:ex}); return err(c,500,"Gagal menyimpan hasil ujian.");}
-  try{ await c.env.PDF_BUCKET.delete(pauseKey(session.id)); }catch{} return c.json({data:{...results[0],result_json:{details:detail,question_times:qTimes},answered_count:questions.length-unanswered}});
+  const done=await finalizeSession(c.env,session,qTimes);
+  if(done) return c.json({data:done});
+  return err(c,500,"Gagal menyimpan hasil ujian.");
 });
 app.get("/api/v1/sessions/:id/result", async c=>{const session=await participantSession(c,c.req.param("id"));if(!session)return c.json({error:{message:"Token peserta tidak valid."}},401);if(session.status!=="submitted"&&session.status!=="expired")return c.json({error:{message:"Ujian belum selesai."}},409);const r=await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_results?session_id=eq.${session.id}&select=*`,{headers:sbHeaders(c.env)});const rows:any[]=await r.json();return c.json({data: rows[0] ? await hydrateResult(c.env,rows[0]) : null});});
 app.get("/api/v1/admin/questions", adminAuth, async c => {
@@ -754,6 +765,7 @@ app.post("/api/v1/admin/participants/:id/reset-code", adminAuth, async c => {
   return c.json({data:{name:pr.data[0].display_name, participant_code:formatCode(gen)}});
 });
 app.get("/api/v1/admin/participants", adminAuth, async c => {
+  await sweepExpiredGlobal(c.env);
   const r = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions?select=id,participant_id,mode,status,started_at,submitted_at,participants(display_name),exam_results(total_score,correct_count,wrong_count,unanswered_count)&order=started_at.desc&limit=100`, { headers: sbHeaders(c.env) });
   const rows: any = await r.json();
   if (!r.ok) return c.json({ error: { message: "Gagal memuat data peserta." } }, 500);
@@ -771,6 +783,7 @@ app.get("/api/v1/admin/rankings", adminAuth, async c => {
   const scope = c.req.query("scope") || "all";
   const spec: any = ({ all: { count: 110 }, TWK: { count: 30 }, TIU: { count: 35 }, TKP: { count: 45 } } as any)[scope];
   if (!spec) return c.json({ error: { message: "Scope tidak valid." } }, 400);
+  await sweepExpiredGlobal(c.env);
   const r = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions?select=id,participant_id,submitted_at,participants(display_name),exam_results(total_score,correct_count,wrong_count,unanswered_count,category_scores_json,result_json)&mode=eq.simulation&status=eq.submitted&limit=1000`, { headers: sbHeaders(c.env) });
   const rows: any = await r.json();
   if (!r.ok) return c.json({ error: { message: "Gagal memuat peringkat." } }, 500);
