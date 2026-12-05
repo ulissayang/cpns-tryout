@@ -3,12 +3,29 @@ import { getAdminAccessToken } from "./adminAuth";
 // Satu-satunya alamat API + pola fetch untuk seluruh aplikasi.
 export const api = import.meta.env.VITE_API_URL || "http://localhost:8787";
 
+// Ubah galat jaringan mentah ("Failed to fetch" dsb.) menjadi pesan ramah berbahasa Indonesia.
+export function friendlyError(e: any, fallback = "Terjadi kesalahan. Coba lagi sebentar lagi."): string {
+  const msg = String(e?.message || e || "");
+  if (/failed to fetch|network|load failed|fetch failed|err_network|err_internet|aborted/i.test(msg)) {
+    return "Koneksi ke server terputus. Periksa internetmu, lalu coba lagi.";
+  }
+  if (/unexpected token|not valid json|json/i.test(msg)) {
+    return "Server memberi respons yang tidak terbaca. Coba lagi sebentar lagi.";
+  }
+  return msg || fallback;
+}
+
 export async function apiFetch(path: string, opts: any = {}) {
   const isForm = typeof FormData !== "undefined" && opts.body instanceof FormData;
-  const r = await fetch(`${api}${path}`, {
-    ...opts,
-    headers: { ...(isForm ? {} : { "Content-Type": "application/json" }), ...(opts.headers || {}) }
-  });
+  let r: Response;
+  try {
+    r = await fetch(`${api}${path}`, {
+      ...opts,
+      headers: { ...(isForm ? {} : { "Content-Type": "application/json" }), ...(opts.headers || {}) }
+    });
+  } catch (e: any) {
+    throw new Error(friendlyError(e));
+  }
   const d: any = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(d.error?.message || `Permintaan gagal (HTTP ${r.status})`);
   return d.data;

@@ -235,25 +235,71 @@ const FULL_COMPOSITION: Record<string, Record<string, number>> = {
   TIU: { "Verbal Analogi": 4, "Verbal Silogisme": 4, "Verbal Analitis": 4, "Numerik Berhitung": 4, "Deret Angka": 3, "Perbandingan Kuantitatif": 2, "Kecukupan Data": 2, "Analisis Tabel": 2, "Figural Serial": 4, "Figural Matriks": 3, "Figural Analogi": 3 },
   TKP: { "Pelayanan Publik": 8, "Jejaring Kerja": 8, "Profesionalisme": 8, "Sosial Budaya": 7, "Adaptasi TIK": 7, "Anti Radikalisme": 7 }
 };
-const TOPIC_GROUP: Record<string, string> = { "Figural Rotasi dan Cermin": "Figural Serial", "Figural Pola Berbeda": "Figural Serial" };
+const TOPIC_GROUP: Record<string, string> = { "Figural Rotasi dan Cermin": "Figural Serial", "Figural Pola Berbeda": "Figural Serial", "Silogisme": "Verbal Silogisme", "Penalaran Analitis": "Verbal Analitis", "Numerik": "Numerik Berhitung" };
+// Petakan label topik bebas di bank soal ke subtopik kanonis FULL_COMPOSITION,
+// agar soal berlabel varian (mis. "Figural — Matriks Dua Aturan") tetap mengisi kuota subtopiknya.
+function topicGroup(topic: string): string {
+  const t = String(topic || "").trim();
+  if (TOPIC_GROUP[t]) return TOPIC_GROUP[t];
+  const low = t.toLowerCase();
+  if (low.startsWith("figural")) {
+    if (low.includes("matriks")) return "Figural Matriks";
+    if (low.includes("analogi")) return "Figural Analogi";
+    return "Figural Serial";
+  }
+  if (low.startsWith("numerik")) {
+    if (low.includes("deret")) return "Deret Angka";
+    if (low.includes("perbandingan")) return "Perbandingan Kuantitatif";
+    return "Numerik Berhitung";
+  }
+  if (low.startsWith("verbal")) {
+    if (low.includes("silogisme")) return "Verbal Silogisme";
+    if (low.includes("analogi")) return "Verbal Analogi";
+    return "Verbal Analitis";
+  }
+  return t;
+}
 function shuffleFresh(pool: any[], seen: Set<string>): any[] {
   const fresh = pool.filter(q => !seen.has(q.id));
   const old = pool.filter(q => seen.has(q.id));
   return [...shuffle(fresh), ...shuffle(old)];
 }
-function pickStratified(pool: any[], cat: string, seen: Set<string>): any[] {
-  const spec = FULL_COMPOSITION[cat];
-  const need = Object.values(spec).reduce((a, b) => a + b, 0);
+// Ambil n soal dengan komposisi subtopik terjamin: setiap subtopik kanonis yang ada di bank
+// mendapat minimal 1 soal (bila n mencukupi), sisanya dibagi proporsional mengikuti FULL_COMPOSITION.
+// Pada n = total spesifikasi penuh hasilnya persis FULL_COMPOSITION.
+function pickScaled(pool: any[], cat: string, n: number, seen: Set<string>): any[] {
+  const spec = FULL_COMPOSITION[cat] || {};
+  const topics = Object.keys(spec);
   const byTopic: Record<string, any[]> = {};
-  for (const q of pool) { const g = TOPIC_GROUP[q.topic] || q.topic || ""; (byTopic[g] ||= []).push(q); }
-  const picked: any[] = []; const used = new Set<string>();
-  for (const [topic, n] of Object.entries(spec)) {
-    for (const q of shuffleFresh(byTopic[topic] || [], seen).slice(0, n)) { picked.push(q); used.add(q.id); }
+  for (const q of pool) { const g = topicGroup(q.topic || ""); (byTopic[g] ||= []).push(q); }
+  const availTopics = topics.filter(t => (byTopic[t] || []).length > 0);
+  const quota: Record<string, number> = {};
+  if (n >= availTopics.length && availTopics.length) {
+    for (const t of availTopics) quota[t] = 1;
+    let rest = n - availTopics.length;
+    const totalWeight = availTopics.reduce((s, t) => s + (spec[t] || 1), 0) || 1;
+    const fracs = availTopics.map(t => { const raw = rest * (spec[t] || 1) / totalWeight; const base = Math.floor(raw); quota[t] += base; return { t, frac: raw - base }; }).sort((a, b) => b.frac - a.frac);
+    let assigned = availTopics.reduce((s, t) => s + quota[t], 0);
+    let gi = 0;
+    while (assigned < n && fracs.length) { quota[fracs[gi % fracs.length].t]++; assigned++; gi++; if (gi > 10000) break; }
+  } else {
+    // n lebih kecil dari jumlah subtopik: 1 soal dari n subtopik berbobot terbesar.
+    const ordered = [...availTopics].sort((a, b) => (spec[b] || 1) - (spec[a] || 1));
+    for (const t of ordered.slice(0, n)) quota[t] = 1;
   }
-  if (picked.length < need) {
-    for (const q of shuffleFresh(pool, seen)) { if (picked.length >= need) break; if (!used.has(q.id)) { picked.push(q); used.add(q.id); } }
+  const picked: any[] = []; const used = new Set<string>();
+  for (const t of topics) {
+    const want = quota[t] || 0; if (!want) continue;
+    for (const q of shuffleFresh(byTopic[t] || [], seen).slice(0, want)) { picked.push(q); used.add(q.id); }
+  }
+  if (picked.length < n) {
+    for (const q of shuffleFresh(pool, seen)) { if (picked.length >= n) break; if (!used.has(q.id)) { picked.push(q); used.add(q.id); } }
   }
   return picked;
+}
+function pickStratified(pool: any[], cat: string, seen: Set<string>): any[] {
+  const need = Object.values(FULL_COMPOSITION[cat]).reduce((a, b) => a + b, 0);
+  return pickScaled(pool, cat, need, seen);
 }
 app.post("/api/v1/sessions", async c => {
   const body:any = await c.req.json().catch(()=>null);
@@ -289,10 +335,12 @@ app.post("/api/v1/sessions", async c => {
   const totalAvail = category==="all" ? available.length : (byCat[category]?.length||0);
   let selected:any[]=[];
   const fullNeed = (cat:string)=>Object.values(FULL_COMPOSITION[cat]||{}).reduce((a,b)=>a+b,0);
-  const isFullSim = mode==="simulation" && ((category==="all"&&count===110) || (category!=="all"&&count===fullNeed(category)));
-  if(isFullSim){
-    if(category==="all"){ for(const cat of ["TWK","TIU","TKP"]) selected.push(...pickStratified(byCat[cat],cat,seenQ)); }
-    else selected = pickStratified(byCat[category]||[],category,seenQ);
+  // Komposisi subtopik selalu terjamin (semua mode): sesi sejumlah penuh memakai FULL_COMPOSITION persis,
+  // sesi sebagian memakai versi terskala (minimal 1 per subtopik bila jumlah soal mencukupi).
+  if(category==="all"&&count===110){
+    for(const cat of ["TWK","TIU","TKP"]) selected.push(...pickStratified(byCat[cat],cat,seenQ));
+  } else if(category!=="all"&&count===fullNeed(category)){
+    selected = pickStratified(byCat[category]||[],category,seenQ);
   } else if(category==="all"){
     const weights:Record<string,number>={TWK:30,TIU:35,TKP:45};
     const alloc:Record<string,number>={TWK:0,TIU:0,TKP:0};
@@ -300,9 +348,9 @@ app.post("/api/v1/sessions", async c => {
     const fracs=["TWK","TIU","TKP"].map(cat=>{const raw=count*weights[cat]/110;const base=Math.floor(raw);alloc[cat]=Math.min(base,byCat[cat].length);assigned+=alloc[cat];return{cat,frac:raw-base};}).sort((a,b)=>b.frac-a.frac);
     let guard=0;
     while(assigned<count && guard<1000){ const cat=fracs[guard%3].cat; if(alloc[cat]<byCat[cat].length){alloc[cat]++;assigned++;} guard++; }
-    for(const cat of ["TWK","TIU","TKP"]) selected.push(...shuffleFresh(byCat[cat],seenQ).slice(0,alloc[cat]));
+    for(const cat of ["TWK","TIU","TKP"]) selected.push(...pickScaled(byCat[cat],cat,alloc[cat],seenQ));
   } else {
-    selected = shuffleFresh(byCat[category]||[],seenQ).slice(0,count);
+    selected = pickScaled(byCat[category]||[],category,count,seenQ);
   }
   if(selected.length<count) return c.json({error:{code:"NOT_ENOUGH_QUESTIONS",message:`Soal terbit tersedia ${totalAvail}, sedangkan ${count} dibutuhkan.`}},409);
   // Identitas peserta tetap: nama + kode peserta. Kode sama = peserta yang sama lintas sesi.
