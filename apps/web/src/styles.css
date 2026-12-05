@@ -250,8 +250,8 @@ button{cursor:pointer}
 }
 @media(max-width:900px){
   .form-wrap{grid-template-columns:1fr;gap:20px;margin-top:20px}
-  .form-intro{position:static;padding-top:15px;grid-row:auto}
-  .guide-box,.setup-card{grid-column:auto}
+  .form-wrap>.form-intro{position:static;padding-top:15px;grid-row:auto}
+  .form-wrap>.guide-box,.form-wrap>.setup-card{grid-column:auto}
 }
 @media(max-width:520px){
   .topbar nav>a:not(.nav-cta){display:none}
@@ -316,8 +316,11 @@ button{cursor:pointer}
   .admin-panel{padding:16px}
   .review-card{padding:16px}
   .exam-header{padding:0 14px;gap:8px}
-  .exam-person{min-width:0}
+  .exam-person{min-width:0;gap:7px}
   .exam-person>span:last-child{display:none}
+  .exam-header .brand>span:last-child{display:none}
+  .exam-progress{white-space:nowrap}
+  .pause-btn{padding:6px 9px}
   .exam-person span:last-child{max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .question-footer .btn{flex:1}
   .cat-stats{grid-template-columns:1fr}
