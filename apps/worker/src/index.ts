@@ -287,7 +287,11 @@ function pickScaled(pool: any[], cat: string, n: number, seen: Set<string>): any
   for (const q of pool) { const g = topicGroup(q.topic || ""); (byTopic[g] ||= []).push(q); }
   const availTopics = topics.filter(t => (byTopic[t] || []).length > 0);
   const quota: Record<string, number> = {};
-  if (n >= availTopics.length && availTopics.length) {
+  const specTotal = topics.reduce((s, t) => s + (spec[t] || 0), 0);
+  if (n === specTotal && specTotal > 0) {
+    // Jumlah penuh: kuota persis FULL_COMPOSITION (tanpa pembulatan proporsional).
+    for (const t of topics) quota[t] = spec[t] || 0;
+  } else if (n >= availTopics.length && availTopics.length) {
     for (const t of availTopics) quota[t] = 1;
     let rest = n - availTopics.length;
     const totalWeight = availTopics.reduce((s, t) => s + (spec[t] || 1), 0) || 1;
@@ -299,6 +303,15 @@ function pickScaled(pool: any[], cat: string, n: number, seen: Set<string>): any
     // n lebih kecil dari jumlah subtopik: 1 soal dari n subtopik berbobot terbesar.
     const ordered = [...availTopics].sort((a, b) => (spec[b] || 1) - (spec[a] || 1));
     for (const t of ordered.slice(0, n)) quota[t] = 1;
+  }
+  // Batasi kuota pada stok tiap stratum; kekurangan dialihkan ke stratum lain yang masih punya stok
+  // (fallback hanya bila bank memang kurang dari kuota).
+  let shortfall = 0;
+  for (const t of topics) { const cap = (byTopic[t] || []).length; if ((quota[t] || 0) > cap) { shortfall += (quota[t] || 0) - cap; quota[t] = cap; } }
+  if (shortfall > 0) {
+    const ordered = [...topics].sort((a, b) => (spec[b] || 1) - (spec[a] || 1));
+    let guard = 0;
+    while (shortfall > 0 && guard < 10000) { const t = ordered[guard % ordered.length]; if ((quota[t] || 0) < (byTopic[t] || []).length) { quota[t] = (quota[t] || 0) + 1; shortfall--; } guard++; }
   }
   const picked: any[] = []; const used = new Set<string>();
   for (const t of topics) {
