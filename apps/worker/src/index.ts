@@ -272,15 +272,45 @@ function topicGroup(topic: string): string {
   }
   return t;
 }
-function shuffleFresh(pool: any[], seen: Set<string>): any[] {
+// Muat seluruh riwayat soal seorang peserta: himpunan soal yang pernah dipakai di sesi mana pun,
+// plus kapan terakhir tiap soal terlihat (untuk fallback: pakai lagi yang paling lama dulu).
+async function loadSeenMap(env: any, participantId: string): Promise<{ seen: Set<string>; lastSeen: Map<string, number> }> {
+  const seen = new Set<string>(); const lastSeen = new Map<string, number>();
+  const sr = await fetch(`${env.SUPABASE_URL}/rest/v1/exam_sessions?participant_id=eq.${participantId}&select=id,started_at&order=started_at.desc&limit=500`, { headers: sbHeaders(env) });
+  const srows: any[] = (await sr.json().catch(() => [])) as any[];
+  if (!sr.ok || !srows.length) return { seen, lastSeen };
+  const startedAt = new Map<string, number>(srows.map((s: any) => [s.id, new Date(s.started_at || 0).getTime()]));
+  const ids = srows.map((s: any) => s.id);
+  for (let i = 0; i < ids.length; i += 50) {
+    const chunk = ids.slice(i, i + 50);
+    for (let offset = 0; ; offset += 1000) {
+      const qr = await fetch(`${env.SUPABASE_URL}/rest/v1/exam_session_questions?session_id=in.(${chunk.join(",")})&select=question_id,session_id&limit=1000&offset=${offset}`, { headers: sbHeaders(env) });
+      const qrows: any[] = (await qr.json().catch(() => [])) as any[];
+      if (!qr.ok) break;
+      for (const r of qrows) {
+        seen.add(r.question_id);
+        const ts = startedAt.get(r.session_id) ?? 0;
+        if (ts > (lastSeen.get(r.question_id) ?? 0)) lastSeen.set(r.question_id, ts);
+      }
+      if (qrows.length < 1000) break;
+      if (offset > 20000) break; // batas pengaman: ~21.000 baris riwayat per chunk
+    }
+  }
+  return { seen, lastSeen };
+}
+function shuffleFresh(pool: any[], seen: Set<string>, lastSeen: Map<string, number> = new Map()): any[] {
   const fresh = pool.filter(q => !seen.has(q.id));
   const old = pool.filter(q => seen.has(q.id));
-  return [...shuffle(fresh), ...shuffle(old)];
+  // Fallback bila stok segar habis: soal lama diurutkan dari yang PALING LAMA tidak terlihat
+  // (diacak dulu supaya urutan di dalam kelompok waktu yang sama tidak deterministik).
+  const shuffledOld = shuffle(old);
+  shuffledOld.sort((a, b) => (lastSeen.get(a.id) ?? 0) - (lastSeen.get(b.id) ?? 0));
+  return [...shuffle(fresh), ...shuffledOld];
 }
 // Ambil n soal dengan komposisi subtopik terjamin: setiap subtopik kanonis yang ada di bank
 // mendapat minimal 1 soal (bila n mencukupi), sisanya dibagi proporsional mengikuti FULL_COMPOSITION.
 // Pada n = total spesifikasi penuh hasilnya persis FULL_COMPOSITION.
-function pickScaled(pool: any[], cat: string, n: number, seen: Set<string>): any[] {
+function pickScaled(pool: any[], cat: string, n: number, seen: Set<string>, lastSeen: Map<string, number> = new Map()): any[] {
   const spec = FULL_COMPOSITION[cat] || {};
   const topics = Object.keys(spec);
   const byTopic: Record<string, any[]> = {};
@@ -316,16 +346,16 @@ function pickScaled(pool: any[], cat: string, n: number, seen: Set<string>): any
   const picked: any[] = []; const used = new Set<string>();
   for (const t of topics) {
     const want = quota[t] || 0; if (!want) continue;
-    for (const q of shuffleFresh(byTopic[t] || [], seen).slice(0, want)) { picked.push(q); used.add(q.id); }
+    for (const q of shuffleFresh(byTopic[t] || [], seen, lastSeen).slice(0, want)) { picked.push(q); used.add(q.id); }
   }
   if (picked.length < n) {
-    for (const q of shuffleFresh(pool, seen)) { if (picked.length >= n) break; if (!used.has(q.id)) { picked.push(q); used.add(q.id); } }
+    for (const q of shuffleFresh(pool, seen, lastSeen)) { if (picked.length >= n) break; if (!used.has(q.id)) { picked.push(q); used.add(q.id); } }
   }
   return picked;
 }
-function pickStratified(pool: any[], cat: string, seen: Set<string>): any[] {
+function pickStratified(pool: any[], cat: string, seen: Set<string>, lastSeen: Map<string, number> = new Map()): any[] {
   const need = Object.values(FULL_COMPOSITION[cat]).reduce((a, b) => a + b, 0);
-  return pickScaled(pool, cat, need, seen);
+  return pickScaled(pool, cat, need, seen, lastSeen);
 }
 app.post("/api/v1/sessions", async c => {
   const body:any = await c.req.json().catch(()=>null);
@@ -339,19 +369,18 @@ app.post("/api/v1/sessions", async c => {
   const pCodeRaw = String(body?.participant_code||"").trim();
   const pCodeNormPre = normalizeCode(pCodeRaw);
   if (pCodeRaw && pCodeNormPre.length < 8) return err(c,400,"Kode peserta minimal 8 karakter huruf/angka. Kosongkan untuk dibuatkan otomatis.","CODE_TOO_SHORT");
-  // Soal dari sesi terakhir peserta yang sama ditaruh paling belakang antrean acak,
-  // supaya sesi berikutnya berisi soal berbeda sejauh stok memungkinkan.
+  // Riwayat soal peserta (berdasarkan nama + kode peserta): soal dari SEMUA sesi sebelumnya
+  // ditaruh paling belakang antrean acak, supaya hari ke-2 berbeda dari hari ke-1 dan hari ke-3
+  // berbeda dari hari ke-1 DAN ke-2 — sampai stok tiap stratum habis, baru soal yang paling
+  // lama tidak terlihat dipakai lagi (fallback, paling lama dulu). Riwayat tidak pernah direset.
   const seenQ = new Set<string>();
+  const lastSeenQ = new Map<string, number>();
   if (pCodeNormPre.length >= 8) {
     const existing = await findParticipant(c.env, name, pCodeNormPre);
     if (existing) {
-      const lr = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_sessions?participant_id=eq.${existing.id}&select=id&order=started_at.desc&limit=1`, { headers: sbHeaders(c.env) });
-      const lrows: any[] = (await lr.json().catch(() => [])) as any[];
-      if (lr.ok && lrows.length) {
-        const qr = await fetch(`${c.env.SUPABASE_URL}/rest/v1/exam_session_questions?session_id=eq.${lrows[0].id}&select=question_id&limit=1000`, { headers: sbHeaders(c.env) });
-        const qrows: any[] = (await qr.json().catch(() => [])) as any[];
-        if (qr.ok) for (const r of qrows) seenQ.add(r.question_id);
-      }
+      const seen = await loadSeenMap(c.env, existing.id);
+      for (const id of seen.seen) seenQ.add(id);
+      for (const [id, ts] of seen.lastSeen) lastSeenQ.set(id, ts);
     }
   }
   const available = await getPublishedQuestions(c.env);
@@ -364,9 +393,9 @@ app.post("/api/v1/sessions", async c => {
   // Komposisi subtopik selalu terjamin (semua mode): sesi sejumlah penuh memakai FULL_COMPOSITION persis,
   // sesi sebagian memakai versi terskala (minimal 1 per subtopik bila jumlah soal mencukupi).
   if(category==="all"&&count===110){
-    for(const cat of ["TWK","TIU","TKP"]) selected.push(...pickStratified(byCat[cat],cat,seenQ));
+    for(const cat of ["TWK","TIU","TKP"]) selected.push(...pickStratified(byCat[cat],cat,seenQ,lastSeenQ));
   } else if(category!=="all"&&count===fullNeed(category)){
-    selected = pickStratified(byCat[category]||[],category,seenQ);
+    selected = pickStratified(byCat[category]||[],category,seenQ,lastSeenQ);
   } else if(category==="all"){
     const weights:Record<string,number>={TWK:30,TIU:35,TKP:45};
     const alloc:Record<string,number>={TWK:0,TIU:0,TKP:0};
@@ -374,9 +403,9 @@ app.post("/api/v1/sessions", async c => {
     const fracs=["TWK","TIU","TKP"].map(cat=>{const raw=count*weights[cat]/110;const base=Math.floor(raw);alloc[cat]=Math.min(base,byCat[cat].length);assigned+=alloc[cat];return{cat,frac:raw-base};}).sort((a,b)=>b.frac-a.frac);
     let guard=0;
     while(assigned<count && guard<1000){ const cat=fracs[guard%3].cat; if(alloc[cat]<byCat[cat].length){alloc[cat]++;assigned++;} guard++; }
-    for(const cat of ["TWK","TIU","TKP"]) selected.push(...pickScaled(byCat[cat],cat,alloc[cat],seenQ));
+    for(const cat of ["TWK","TIU","TKP"]) selected.push(...pickScaled(byCat[cat],cat,alloc[cat],seenQ,lastSeenQ));
   } else {
-    selected = pickScaled(byCat[category]||[],category,count,seenQ);
+    selected = pickScaled(byCat[category]||[],category,count,seenQ,lastSeenQ);
   }
   if(selected.length<count) return c.json({error:{code:"NOT_ENOUGH_QUESTIONS",message:`Soal terbit tersedia ${totalAvail}, sedangkan ${count} dibutuhkan.`}},409);
   // Identitas peserta tetap: nama + kode peserta. Kode sama = peserta yang sama lintas sesi.
